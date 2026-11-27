@@ -82,10 +82,12 @@ async function gemini(prompt, blob) {
 async function pickModel() {
   const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': D.key}});
   const j = await res.json(); if (!res.ok) throw new Error(j.error?.message || res.status);
-  const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', '')).filter(n => /^gemini-[\d.]+-flash(-lite)?$/.test(n));
-  const ver = n => parseFloat(n.match(/gemini-([\d.]+)/)[1]);
-  ms.sort((a, b) => ver(b) - ver(a) || (a.includes('lite') ? 1 : -1));
-  $('#model').innerHTML = ms.map(n => `<option ${n === D.model ? 'selected' : ''}>${esc(n)}</option>`).join('') || '<option value="">利用可能なFlashモデルなし</option>';
+  const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''))
+    .filter(n => /^gemini/.test(n) && !/tts|image|embed|audio|live|veo|imagen|robotics|computer|native/.test(n));
+  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  const score = n => ver(n) * 10 + (/flash/.test(n) ? 3 : 0) + (/lite/.test(n) ? -1 : 0) + (/preview|exp/.test(n) ? -5 : 0) + (/pro|ultra/.test(n) ? -2 : 0);
+  ms.sort((a, b) => score(b) - score(a));
+  $('#model').innerHTML = ms.map(n => `<option ${n === D.model ? 'selected' : ''}>${esc(n)}</option>`).join('') || '<option value="">利用可能なモデルなし</option>';
   if (!D.model || !ms.includes(D.model)) D.model = ms[0] || '';
   save(); return ms;
 }
@@ -94,7 +96,7 @@ if (D.model) $('#model').innerHTML = `<option>${esc(D.model)}</option>`;
 $('#keySave').onclick = async () => {
   D.key = $('#key').value.trim(); D.model = ''; save();
   flash('#keyStatus', '接続確認中…');
-  try { const ms = await pickModel(); renderAll(); flash('#keyStatus', ms.length ? `接続OK。使用モデル：${D.model}` : '接続はできたが画像対応モデルが見つからない'); }
+  try { const ms = await pickModel(); renderAll(); flash('#keyStatus', ms.length ? `接続OK。使用モデル：${D.model}` : '接続はできたが利用可能なモデルが見つからない'); }
   catch (e) { flash('#keyStatus', '接続できない：' + e.message); }
 };
 $('#model').onchange = () => { D.model = $('#model').value; save(); };
@@ -282,7 +284,12 @@ $('#dlgClose').onclick = () => $('#dlg').close();
 const readJSON = f => new Promise((ok, ng) => { const fr = new FileReader(); fr.onload = () => { try { ok(JSON.parse(fr.result)); } catch (e) { ng(e); } }; fr.readAsText(f); });
 $('#seedFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const d = await readJSON(f); if (!d.stores || !d.products || !d.records) throw new Error('形式が違う'); D.seed = d; save(); loadSeed(d); renderAll(); }
+  try { let d = await readJSON(f);
+    if (d.price_records && d.stores && d.products) d = {  // seed_data.zip 版の形式にも対応
+      stores: d.stores.map(s => ({id: s.store_id, n: s.name})),
+      products: d.products.map(p => ({id: p.product_id, n: p.name, c: p.category || '未分類', u: p.unit_label || '1個'})),
+      records: d.price_records.map(r => [r.fiscal_year, r.product_id, r.store_id, r.price_yen, r.price_type || '', r.availability, r.unit_qty, r.status === '前年度値の流用' ? 1 : 0, r.note || ''])};
+    if (!d.stores || !d.products || !d.records) throw new Error('形式が違う（価格ウォッチの seed.json を選択）'); D.seed = d; save(); loadSeed(d); renderAll(); }
   catch (err) { $('#seedInfo').textContent = '読み込めない：' + err.message; }
 });
 $('#exportBtn').onclick = () => {
