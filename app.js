@@ -166,26 +166,44 @@ function renderScan(j, pid) {
 }
 
 // ---------- ライブ・バーコード
-let stream = null, liveTimer = null;
+let stream = null, liveTimer = null, zx = null;
+function onCode(code) {
+  navigator.vibrate?.(60); closeLive();
+  const p = allProducts().find(x => x.jan === code);
+  if (!D.store) { flash('#scanStatus', `JAN ${code} を読み取り。先に「いまの店」を選択してから、もう一度読み取る`); scrollTo(0, 0); return; }
+  if (p) openQuick(p.id);
+  else flash('#scanStatus', `JAN ${code} は未登録の商品。棚札を「カメラで撮影」すると商品と紐づく`);
+}
 $('#liveBtn').onclick = async () => {
-  if (!D.store) { flash('#scanStatus', '先に「いまの店」を選択'); return; }
-  if (!('BarcodeDetector' in window)) { flash('#scanStatus', 'この端末のブラウザは連続読取に未対応。撮影ボタンを使う'); return; }
+  flash('#scanStatus', '');
+  if (!navigator.mediaDevices?.getUserMedia) { flash('#scanStatus', 'このブラウザではカメラを使えない'); return; }
+  const v = $('#video');
+  $('#scanner').classList.add('on'); $('#liveMsg').textContent = 'カメラを起動中…';
   try {
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
-    const v = $('#video'); v.srcObject = stream; await v.play(); $('#scanner').classList.add('on');
-    const det = new BarcodeDetector({formats: ['ean_13', 'ean_8']});
-    liveTimer = setInterval(async () => {
-      try {
-        const d = await det.detect(v); if (!d[0]) return;
-        const code = d[0].rawValue, p = allProducts().find(x => x.jan === code);
-        navigator.vibrate?.(60); closeLive();
-        if (p) { $('#q').value = ''; openQuick(p.id); }
-        else flash('#scanStatus', `JAN ${code} は未登録。棚札を撮影すると商品と紐づけ`);
-      } catch (e) {}
-    }, 300);
-  } catch (e) { flash('#scanStatus', 'カメラを起動できない：' + e.message); }
+    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats?.() || ['ean_13']).includes('ean_13')) {
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
+      v.srcObject = stream; await v.play();
+      $('#liveMsg').textContent = 'バーコードを枠に合わせる';
+      const det = new BarcodeDetector({formats: ['ean_13', 'ean_8']});
+      liveTimer = setInterval(async () => { try { const d = await det.detect(v); if (d[0]) onCode(d[0].rawValue); } catch (e) {} }, 250);
+    } else if (window.ZXing) {
+      const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8]);
+      zx = new ZXing.BrowserMultiFormatReader(hints, 250);
+      $('#liveMsg').textContent = 'バーコードを枠に合わせる（互換モード）';
+      await zx.decodeFromConstraints({video: {facingMode: 'environment'}, audio: false}, v, r => { if (r) onCode(r.getText()); });
+    } else throw new Error('読み取り部品を読み込めない（通信状態を確認）');
+  } catch (e) {
+    closeLive();
+    flash('#scanStatus', 'カメラを起動できない：' + (e.name === 'NotAllowedError' ? 'カメラの使用が許可されていない（ブラウザのサイト設定で許可）' : e.name === 'NotFoundError' ? 'カメラが見つからない' : e.message));
+  }
 };
-function closeLive() { clearInterval(liveTimer); stream?.getTracks().forEach(t => t.stop()); stream = null; $('#scanner').classList.remove('on'); }
+function closeLive() {
+  clearInterval(liveTimer); liveTimer = null;
+  try { zx?.reset(); } catch (e) {} zx = null;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  const v = $('#video'); v.srcObject?.getTracks?.().forEach(t => t.stop()); v.srcObject = null;
+  $('#scanner').classList.remove('on');
+}
 $('#liveClose').onclick = closeLive;
 function openQuick(pid) {
   const r = latest()[pid + '|' + D.store], p = pmap()[pid];
