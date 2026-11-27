@@ -242,7 +242,7 @@ function chips() {
   $('#cB').classList.toggle('lit', !!H.jan); $('#cT').classList.toggle('lit', H.tag); $('#cP').classList.toggle('lit', H.prod);
 }
 function resetSession(reason) {
-  H.sid++; H.frames = []; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
+  H.sid++; H.calls = 0; H.frames = []; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
   clearTimeout(H.autoT); H.autoT = null;
   $('#hvSheet').innerHTML = ''; chips();
   setMsg((reason ? reason + '。' : '') + '棚札・商品・バーコードを枠に合わせて止める');
@@ -259,17 +259,31 @@ async function tick() {
     if (code && /^(\d{8}|\d{13})$/.test(code) && code !== H.jan && code !== H.doneJan) {
       if (H.jan || H.result) resetSession('別の商品のバーコード');
       H.jan = code; H.janPid = (allProducts().find(p => p.jan === code) || {}).id || null; H.lastEvidence = now;
-      navigator.vibrate?.(40); chips(); if (!H.result) renderHv();
+      H.codeFresh = true; navigator.vibrate?.(40); chips(); if (!H.result) renderHv();
     }
     const d = diff(g, H.lastThumb); H.lastThumb = g;
-    if (d < 6) { if (!H.stableSince) H.stableSince = now; } else H.stableSince = 0;
-    if (!same && H.stableSince && now - H.stableSince > 700 && H.frames.every(f => diff(f.g, g) > 18)) {
-      const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .85));
-      H.frames.push({g, blob}); if (H.frames.length > 3) H.frames.shift();
-      H.lastEvidence = now; H.stableSince = 0; navigator.vibrate?.(20); ask();
+    // 手持ちの揺れを許容：差分が小さい状態が0.5秒続けば「静止」
+    if (d < 14) { if (!H.stableSince) H.stableSince = now; } else H.stableSince = 0;
+    const isNew = H.frames.every(f => diff(f.g, g) > 16);
+    if (!H.sceneSince || d >= 30) H.sceneSince = now;
+    let why = '';
+    if (!same && isNew) {
+      if (H.stableSince && now - H.stableSince > 500) why = 'still';
+      else if (now - H.sceneSince > 1800) why = 'time';          // 揺れが続いても同じ場面を1.8秒映せば取り込む
+      else if (H.codeFresh) why = 'code';                         // バーコードを読んだ瞬間の場面も取り込む
     }
+    H.codeFresh = false;
+    $('#hvState').textContent = same ? '記録済みの場面（次の商品へ）' : why ? '取り込み' : H.stableSince ? '静止を確認中…' : '動きあり';
+    if (why && H.calls < 4) await capture(g, now);
+    else if (why) $('#hvState').textContent = '自動取り込みの上限。「いま取り込む」か「やり直す」';
     if (!H.result && !H.pending && H.lastEvidence && now - H.lastEvidence > 10000) resetSession('10秒間 新しい情報なし');
   } finally { H.busy = false; }
+}
+async function capture(g, now) {
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .85));
+  H.frames.push({g, blob}); if (H.frames.length > 3) H.frames.shift();
+  H.lastEvidence = now; H.stableSince = 0; H.sceneSince = now; navigator.vibrate?.(20);
+  setMsg(`取り込み ${H.frames.length}枚目。AIで確認します`); ask();
 }
 async function ask() {
   if (H.pending) { H.again = true; return; }
@@ -278,7 +292,7 @@ async function ask() {
   try {
     const wait = Math.max(0, H.lastCall + 2500 - Date.now()); if (wait) await new Promise(r => setTimeout(r, wait));
     if (sid !== H.sid || !H.frames.length) return;
-    H.lastCall = Date.now(); setMsg('AIで確認中…');
+    H.lastCall = Date.now(); H.calls = (H.calls || 0) + 1; setMsg('AIで確認中…');
     const n = H.frames.length;
     const j = await gemini(`画像はスーパーの店頭で、同じ1商品について撮った${n}枚（棚札・商品パッケージ・その両方のいずれか）。次のJSONだけを返す。
 {"same_item":全画像が同じ商品ならtrue（明らかに別の商品が混ざっていればfalse）,"has_price_tag":棚札（値札）が写っていればtrue,"has_product":商品パッケージが写っていればtrue,"tag_name":棚札に印字された商品名をそのまま（なければnull）,"name":商品名,"price":支払う税込価格（棚札から読む。なければnull）,"price_type":"通常"または"特売"(赤POP・特価・本日限り・割引・二重価格表示なら特売),"regular_price":通常価格の表示があれば数値またはnull,"qty":内容量の数値またはnull,"qty_unit":"g","ml","個"など,"period":特売期間またはnull,"candidates":[{"id":下の商品一覧のID,"score":0〜1の一致度}]}
@@ -373,6 +387,7 @@ function closeHover() {
   H.frames = []; H.result = null; $('#hover').classList.remove('on'); renderAll();
 }
 $('#hvClose').onclick = closeHover;
+$('#hvShot').onclick = async () => { const g = grab($('#hvVideo')); if (g) { H.doneThumb = null; H.doneJan = null; H.calls = Math.min(H.calls || 0, 3); await capture(g, Date.now()); } };
 $('#hvAuto').onchange = e => { D.autoConfirm = e.target.checked; save(); $('#autoSet').checked = D.autoConfirm; };
 $('#autoSet').onchange = e => { D.autoConfirm = e.target.checked; save(); };
 $('#autoSet').checked = !!D.autoConfirm;
