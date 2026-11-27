@@ -1,0 +1,321 @@
+'use strict';
+{
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const now = new Date(), TODAY = iso(now);
+const fyOf = s => { const [y, m] = s.split('-').map(Number); return m >= 4 ? y : y - 1; };
+const CUR_FY = fyOf(TODAY);
+$('#today').textContent = `${TODAY}（${CUR_FY}年度）`;
+$('#saleTitle').textContent = `本日（${now.getMonth()+1}/${now.getDate()}）の特売`;
+
+// ---------- 端末内保存
+const LS = 'pw_v1';
+const blank = () => ({obs: [], flyer: [], prodx: {}, geo: {}, store: null, key: '', model: '', seed: null});
+let D;
+try { D = Object.assign(blank(), JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) { D = blank(); }
+const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { flash('#scanStatus', '保存領域がいっぱい。設定からバックアップを書き出して整理を'); } };
+let S = [], P = [], R = [];
+function loadSeed(d) { S = d.stores; P = d.products; R = d.records; }
+
+function flash(sel, msg) { const el = $(sel); el.textContent = msg; el.classList.toggle('on', !!msg); }
+const pmap = () => { const m = {}; for (const p of P) m[p.id] = {...p}; for (const k in D.prodx) { const x = D.prodx[k]; if (m[k]) { if (x.jan) m[k].jan = x.jan; } else m[k] = {id: k, n: x.n, c: x.c || '未分類', u: x.u || '1個', jan: x.jan}; } return m; };
+const allProducts = () => Object.values(pmap());
+const sname = id => (S.find(s => s.id === id) || {}).n || '';
+
+function allRecs() {
+  const a = R.map(r => ({fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行'}));
+  for (const o of D.obs) a.push({...o, carried: false, avail: o.avail || '販売'});
+  return a;
+}
+function latest() {
+  const m = {}, rank = x => x.fy * 1e5 + (x.carried ? 0 : 5e4) + (x.date ? Number(x.date.replace(/-/g, '')) % 1e4 : 0);
+  for (const r of allRecs()) { const k = r.pid + '|' + r.sid, o = m[k]; if (!o || rank(r) >= rank(o)) m[k] = r; }
+  return m;
+}
+function saveObs(o) { D.obs.push({...o, date: TODAY, fy: CUR_FY, avail: '販売', ts: Date.now()}); save(); renderAll(); }
+
+// ---------- 店舗とGPS
+let geoPending = null, pendingFile = null;
+function renderStores(nearIds = []) {
+  $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store}">${esc(s.n)}</button>`).join('');
+  $('#flyerStore').innerHTML = '<option value="">（AIに判定させる）</option>' + S.map(s => `<option value="${esc(s.id)}">${esc(s.n)}</option>`).join('');
+  $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod"><div>${esc(s.n)}<div class="muted">${g ? `登録済み（半径${g.r}m）` : '未登録'}</div></div>${g ? `<button data-ungeo="${esc(s.id)}">登録解除</button>` : ''}</div>`; }).join('');
+}
+$('#storeChips').addEventListener('click', e => {
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  D.store = b.dataset.s;
+  if (geoPending) { D.geo[D.store] = {lat: geoPending.lat, lng: geoPending.lng, r: 100}; flash('#geoStatus', `${sname(D.store)}の位置を登録。次回から自動選択`); geoPending = null; }
+  save(); renderStores(); renderQuick();
+  if (pendingFile) { const f = pendingFile; pendingFile = null; onShot(f); }
+});
+$('#geoList').addEventListener('click', e => { const b = e.target.closest('[data-ungeo]'); if (b) { delete D.geo[b.dataset.ungeo]; save(); renderStores(); } });
+const dist = (a, b) => { const R = 6371e3, t = x => x * Math.PI / 180, dl = t(b.lat - a.lat), dn = t(b.lng - a.lng); const h = Math.sin(dl/2)**2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(h)); };
+function locate(manual) {
+  if (!navigator.geolocation) { if (manual) flash('#geoStatus', 'この端末では位置情報が使えない'); return; }
+  flash('#geoStatus', '現在地を確認中…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    const here = {lat: pos.coords.latitude, lng: pos.coords.longitude}, acc = Math.round(pos.coords.accuracy);
+    const near = S.filter(s => D.geo[s.id]).map(s => ({s, d: dist(here, D.geo[s.id])})).filter(x => x.d <= D.geo[x.s.id].r + Math.min(acc, 150)).sort((a, b) => a.d - b.d);
+    if (near.length === 1) { D.store = near[0].s.id; save(); renderStores([D.store]); renderQuick(); flash('#geoStatus', `${near[0].s.n}と判定（約${Math.round(near[0].d)}m、精度±${acc}m）`); }
+    else if (near.length > 1) { renderStores(near.map(x => x.s.id)); flash('#geoStatus', `近くに${near.length}店舗（緑枠）。どちらか選択`); }
+    else { geoPending = here; renderStores(); flash('#geoStatus', `登録済みの店が近くにない（精度±${acc}m）。いまいる店を選ぶと、この場所を登録`); }
+  }, err => flash('#geoStatus', '位置情報を取得できない：' + (err.code === 1 ? '許可が必要（ブラウザの設定で位置情報を許可）' : err.message)), {enableHighAccuracy: true, timeout: 15000, maximumAge: 30000});
+}
+$('#geoBtn').onclick = () => locate(true);
+
+// ---------- AI（Gemini）
+async function gemini(prompt, blob) {
+  if (!D.key) throw new Error('設定でGeminiのAPIキーを登録');
+  if (!D.model) await pickModel();
+  const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(D.model)}:generateContent`, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': D.key},
+    body: JSON.stringify({contents: [{parts: [{text: prompt}, {inline_data: {mime_type: 'image/jpeg', data: b64}}]}], generationConfig: {responseMimeType: 'application/json', temperature: 0}})
+  });
+  const j = await res.json();
+  if (!res.ok) throw new Error(j.error?.message || res.status);
+  const t = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  return JSON.parse(t.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1'));
+}
+async function pickModel() {
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': D.key}});
+  const j = await res.json(); if (!res.ok) throw new Error(j.error?.message || res.status);
+  const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', '')).filter(n => /^gemini-[\d.]+-flash(-lite)?$/.test(n));
+  const ver = n => parseFloat(n.match(/gemini-([\d.]+)/)[1]);
+  ms.sort((a, b) => ver(b) - ver(a) || (a.includes('lite') ? 1 : -1));
+  $('#model').innerHTML = ms.map(n => `<option ${n === D.model ? 'selected' : ''}>${esc(n)}</option>`).join('') || '<option value="">利用可能なFlashモデルなし</option>';
+  if (!D.model || !ms.includes(D.model)) D.model = ms[0] || '';
+  save(); return ms;
+}
+$('#key').value = D.key;
+if (D.model) $('#model').innerHTML = `<option>${esc(D.model)}</option>`;
+$('#keySave').onclick = async () => {
+  D.key = $('#key').value.trim(); D.model = ''; save();
+  flash('#keyStatus', '接続確認中…');
+  try { const ms = await pickModel(); renderAll(); flash('#keyStatus', ms.length ? `接続OK。使用モデル：${D.model}` : '接続はできたが画像対応モデルが見つからない'); }
+  catch (e) { flash('#keyStatus', '接続できない：' + e.message); }
+};
+$('#model').onchange = () => { D.model = $('#model').value; save(); };
+
+// ---------- 画像（縮小・バーコード・破棄）
+async function decodeCode(src) {
+  try { if ('BarcodeDetector' in window) { const d = await new BarcodeDetector({formats: ['ean_13', 'ean_8']}).detect(src); if (d[0]) return d[0].rawValue; } } catch (e) {}
+  return null;
+}
+async function shrink(file, max = 1600) {
+  const bmp = await createImageBitmap(file); const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+  let code = await decodeCode(c);
+  if (!code && window.ZXing) { try { code = (await new ZXing.BrowserMultiFormatReader().decodeFromImageUrl(c.toDataURL('image/jpeg', .9))).getText(); } catch (e) {} }
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+  c.width = c.height = 0;
+  return {blob, code};
+}
+
+// ---------- 棚札
+async function onShot(f) {
+  if (!f) return;
+  if (!D.store) { pendingFile = f; flash('#scanStatus', '写真を受け取った。「いまの店」を選ぶと読み取り開始'); scrollTo(0, 0); return; }
+  flash('#scanStatus', '読み取り中…'); $('#scanResult').innerHTML = '';
+  try {
+    let {blob, code} = await shrink(f);
+    const pm = pmap(), byJan = code && Object.values(pm).find(p => p.jan === code);
+    const j = await gemini(`日本のスーパーの棚札（または商品）の写真。次のJSONだけを返す。
+{"name":商品名,"jan":写っていればJAN13桁またはnull,"price":支払う税込価格(数値。読めなければnull),"price_excl":本体価格またはnull,"regular_price":通常価格の表示があれば数値またはnull,"price_type":"通常"または"特売"(赤POP・特価・本日限り・割引・二重価格表示なら特売),"qty":内容量の数値またはnull,"qty_unit":"g","ml","個","枚","m"など,"unit_price_label":棚札に印字の単位価格またはnull,"period":特売期間またはnull,"pb":PB品ならtrue,"match_id":下の一覧で同じ商品のID(容量違いは別商品。無ければnull)}
+税込価格と本体価格が併記されている場合、priceは税込。
+商品一覧:
+${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+    blob = null;
+    j.jan = code || j.jan || null;
+    renderScan(j, byJan?.id || (pm[j.match_id] ? j.match_id : ''));
+    flash('#scanStatus', code ? `バーコード：${code}` : '');
+  } catch (err) { flash('#scanStatus', '読み取れなかった：' + err.message); }
+}
+for (const id of ['#cam', '#pick']) $(id).addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; onShot(f); });
+
+function renderScan(j, pid) {
+  const L = latest(), pm = pmap(), prev = pid ? L[pid + '|' + D.store] : null;
+  const opts = '<option value="">（新規商品として登録）</option>' + allProducts().map(p => `<option value="${esc(p.id)}" ${p.id === pid ? 'selected' : ''}>${esc(p.n)}</option>`).join('');
+  const diff = prev && prev.price != null && j.price != null ? j.price - prev.price : null;
+  $('#scanResult').innerHTML = `
+  <div class="tag ${j.price_type === '特売' ? 'sale' : ''}" style="margin-top:10px">
+    <div class="nm">${esc(j.name || '商品名不明')}</div>
+    <div class="pr">${j.price != null ? yen(j.price) + '<small>円（税込）</small>' : '<small>価格を読み取れず。下で入力</small>'}</div>
+    <div class="ft"><span>${j.regular_price ? '通常 ' + yen(j.regular_price) + '円 ' : ''}${esc(j.unit_price_label || '')}</span><span>${esc(sname(D.store))}${j.period ? '・' + esc(j.period) : ''}</span></div>
+  </div>
+  <p>${prev ? `この店の前回値：<b>${yen(prev.price)}円</b>（${prev.fy}年度${prev.carried ? '・前年流用' : ''}）${diff != null ? ` → <b style="color:${diff < 0 ? 'var(--ok)' : diff > 0 ? 'var(--red)' : 'inherit'}">${diff > 0 ? '+' : ''}${yen(diff)}円</b>` : ''}` : 'この店の記録なし（新規記録）'}</p>
+  <label for="sp">商品</label><select id="sp">${opts}</select>
+  <div class="row"><div><label for="spPrice">価格（円）</label><input id="spPrice" inputmode="decimal" value="${esc(j.price ?? '')}"></div>
+  <div><label for="spType">区分</label><select id="spType"><option ${j.price_type !== '特売' ? 'selected' : ''}>通常</option><option ${j.price_type === '特売' ? 'selected' : ''}>特売</option></select></div>
+  <div><label for="spQty">比較単位数量</label><input id="spQty" inputmode="decimal" value="${esc(prev?.qty ?? 1)}"></div></div>
+  <div class="row" style="margin-top:12px"><button class="primary" id="spSave">この内容で記録</button></div>`;
+  $('#spSave').onclick = () => {
+    const price = Number($('#spPrice').value);
+    if (!price) { flash('#scanStatus', '価格を入力'); return; }
+    let id = $('#sp').value;
+    if (!id) { id = 'N' + Date.now(); D.prodx[id] = {n: j.name || '新規商品', c: '未分類', u: j.qty_unit || '1個', jan: j.jan || ''}; }
+    else if (j.jan && !pm[id].jan) D.prodx[id] = {...(D.prodx[id] || {}), jan: j.jan};
+    saveObs({pid: id, sid: D.store, price, type: $('#spType').value, qty: Number($('#spQty').value) || null, src: '店頭撮影', note: j.period ? '期間 ' + j.period : ''});
+    $('#scanResult').innerHTML = '<p class="pill ok" style="font-size:15px;padding:6px 12px">記録した</p>';
+  };
+}
+
+// ---------- ライブ・バーコード
+let stream = null, liveTimer = null;
+$('#liveBtn').onclick = async () => {
+  if (!D.store) { flash('#scanStatus', '先に「いまの店」を選択'); return; }
+  if (!('BarcodeDetector' in window)) { flash('#scanStatus', 'この端末のブラウザは連続読取に未対応。撮影ボタンを使う'); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
+    const v = $('#video'); v.srcObject = stream; await v.play(); $('#scanner').classList.add('on');
+    const det = new BarcodeDetector({formats: ['ean_13', 'ean_8']});
+    liveTimer = setInterval(async () => {
+      try {
+        const d = await det.detect(v); if (!d[0]) return;
+        const code = d[0].rawValue, p = allProducts().find(x => x.jan === code);
+        navigator.vibrate?.(60); closeLive();
+        if (p) { $('#q').value = ''; openQuick(p.id); }
+        else flash('#scanStatus', `JAN ${code} は未登録。棚札を撮影すると商品と紐づけ`);
+      } catch (e) {}
+    }, 300);
+  } catch (e) { flash('#scanStatus', 'カメラを起動できない：' + e.message); }
+};
+function closeLive() { clearInterval(liveTimer); stream?.getTracks().forEach(t => t.stop()); stream = null; $('#scanner').classList.remove('on'); }
+$('#liveClose').onclick = closeLive;
+function openQuick(pid) {
+  const r = latest()[pid + '|' + D.store], p = pmap()[pid];
+  $('#scanResult').innerHTML = `<div class="tag" style="margin-top:10px"><div class="nm">${esc(p.n)}</div><div class="pr">${r && r.price != null ? yen(r.price) + '<small>円（前回）</small>' : '<small>この店の記録なし</small>'}</div><div class="ft"><span>${r ? r.fy + '年度' + (r.carried ? '・前年流用' : '') : ''}</span><span>${esc(sname(D.store))}</span></div></div>
+  <div class="row" style="margin-top:10px">${r && r.price != null ? `<button class="primary" id="qSame">同額で確認</button>` : ''}<span class="btn">違う：棚札を撮影<input id="qCam" type="file" accept="image/*" capture="environment"></span></div>`;
+  $('#qSame')?.addEventListener('click', () => { saveObs({pid, sid: D.store, price: r.price, type: '通常', qty: r.qty, src: '同額確認'}); $('#scanResult').innerHTML = '<p class="pill ok" style="font-size:15px;padding:6px 12px">確認済みにした</p>'; });
+  $('#qCam').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; onShot(f); });
+}
+
+// ---------- 簡易確認リスト
+function renderQuick() {
+  const q = $('#q').value.trim(), L = latest();
+  if (!D.store) { $('#quickList').innerHTML = '<div class="muted">先に「いまの店」を選択</div>'; return; }
+  const ps = allProducts().filter(p => !q || p.n.includes(q)).map(p => ({p, r: L[p.id + '|' + D.store]})).filter(x => q || x.r)
+    .sort((a, b) => (b.r?.carried ? 1 : 0) - (a.r?.carried ? 1 : 0)).slice(0, q ? 40 : 25);
+  $('#quickList').innerHTML = ps.length ? ps.map(({p, r}) => `<div class="prod"><div><a href="#" data-p="${esc(p.id)}">${esc(p.n)}</a><div class="muted">${r ? `${r.fy}年度 ${r.carried ? '<span class="pill old">前年流用</span>' : r.date ? `<span class="pill ok">${esc(r.date)}確認</span>` : ''} ${r.type === '特売' ? '<span class="pill sale">特売</span>' : ''}` : 'この店の記録なし'}</div></div><div class="p">${r && r.price != null ? yen(r.price) + '円' : (r ? esc(r.avail) : '—')}<br>${r && r.price != null && !(r.date === TODAY) ? `<button class="primary" data-same="${esc(p.id)}" style="min-height:36px;margin-top:4px;font-size:13px">同額で確認</button>` : ''}</div></div>`).join('') : '<div class="muted">該当なし</div>';
+}
+$('#q').addEventListener('input', renderQuick);
+$('#quickList').addEventListener('click', e => {
+  const s = e.target.closest('[data-same]');
+  if (s) { const r = latest()[s.dataset.same + '|' + D.store]; saveObs({pid: s.dataset.same, sid: D.store, price: r.price, type: '通常', qty: r.qty, src: '同額確認'}); return; }
+  const a = e.target.closest('[data-p]'); if (a) { e.preventDefault(); openProduct(a.dataset.p); }
+});
+
+// ---------- 一覧
+function renderList() {
+  const cats = [...new Set(allProducts().map(p => p.c))].sort(), cur = $('#cat').value;
+  $('#cat').innerHTML = '<option value="">すべて</option>' + cats.map(c => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  const L = latest(), q = $('#q2').value.trim(), cat = $('#cat').value;
+  const used = S.filter(s => Object.keys(L).some(k => k.endsWith('|' + s.id)));
+  let h = `<thead><tr><th>商品</th>${used.map(s => `<th class="num">${esc(s.n)}</th>`).join('')}</tr></thead><tbody>`;
+  for (const p of allProducts().filter(p => (!cat || p.c === cat) && (!q || p.n.includes(q)))) {
+    const cells = used.map(s => L[p.id + '|' + s.id]);
+    const ups = cells.map(r => r && r.price != null ? r.price / (r.qty || 1) : null).filter(v => v != null);
+    const min = ups.length > 1 ? Math.min(...ups) : null;
+    h += `<tr><td><a href="#" data-p="${esc(p.id)}">${esc(p.n)}</a><div class="muted">${esc(p.u)}</div></td>` + cells.map(r => {
+      if (!r) return '<td></td>'; if (r.price == null) return `<td class="num muted">${esc(r.avail)}</td>`;
+      const u = r.price / (r.qty || 1);
+      return `<td class="num ${u === min ? 'best' : ''} ${r.carried ? 'carried' : ''}">${yen(r.price)}${r.type === '特売' ? ' <span class="pill sale">特</span>' : ''}${r.qty && r.qty !== 1 ? `<div class="muted">@${yen(Math.round(u * 10) / 10)}</div>` : ''}</td>`;
+    }).join('') + '</tr>';
+  }
+  $('#grid').innerHTML = h + '</tbody>';
+}
+$('#cat').addEventListener('change', renderList); $('#q2').addEventListener('input', renderList);
+$('#grid').addEventListener('click', e => { const a = e.target.closest('[data-p]'); if (a) { e.preventDefault(); openProduct(a.dataset.p); } });
+
+// ---------- 特売
+$('#flyer').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  flash('#flyerStatus', 'チラシを読み取り中…');
+  try {
+    let {blob} = await shrink(f, 2400);
+    const fs = $('#flyerStore').value;
+    const j = await gemini(`スーパーのチラシ画像。下の「ウォッチ商品」に該当する掲載品だけを抽出し、次のJSONだけを返す。容量や銘柄が明らかに違うものは除外。
+{"store":${fs ? JSON.stringify(sname(fs)) : 'チラシの店名'},"period":掲載期間の文字列,"date_from":"YYYY-MM-DD"またはnull,"date_to":"YYYY-MM-DD"またはnull,"items":[{"match_id":ID,"name":チラシ上の商品名,"price":税込価格(数値),"note":条件（お一人様1点、会員価格など）}]}
+今日は${TODAY}。店舗一覧：${S.map(s => s.n).join('、')}
+ウォッチ商品:
+${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+    blob = null;
+    const sid = fs || (S.find(s => j.store && (String(j.store).includes(s.n) || s.n.includes(j.store))) || {}).id || '';
+    const doc = {sid, store: j.store || '', period: j.period || '', from: j.date_from || TODAY, to: j.date_to || j.date_from || TODAY, captured: TODAY, items: (j.items || []).filter(i => pmap()[i.match_id] && i.price != null).slice(0, 60)};
+    D.flyer = D.flyer.filter(x => x.to >= TODAY); D.flyer.push(doc); save(); renderSale();
+    flash('#flyerStatus', `${doc.items.length}件のウォッチ商品を検出（${doc.store}）`);
+  } catch (err) { flash('#flyerStatus', '読み取れなかった：' + err.message); }
+});
+function renderSale() {
+  const L = latest(), pm = pmap(), rows = [];
+  for (const f of D.flyer.filter(f => f.from <= TODAY && TODAY <= f.to)) for (const i of f.items) rows.push({f, i, r: L[i.match_id + '|' + f.sid]});
+  rows.sort((a, b) => ((b.r?.price || 0) - b.i.price) - ((a.r?.price || 0) - a.i.price));
+  $('#saleList').innerHTML = rows.length ? rows.map(({f, i, r}) => `<div class="tag sale" style="margin:10px 0"><div class="nm">${esc(pm[i.match_id].n)}</div><div class="pr">${yen(i.price)}<small>円</small></div><div class="ft"><span>${esc(sname(f.sid) || f.store)}・${esc(f.period || f.to + 'まで')}</span><span>${r && r.price != null ? `前回 ${yen(r.price)}円（${r.price - i.price > 0 ? '−' + yen(r.price - i.price) : '+' + yen(i.price - r.price)}円）` : 'この店の記録なし'}${i.note ? '・' + esc(i.note) : ''}</span></div></div>`).join('') : '<div class="card muted">本日有効な特売情報なし。チラシのスクショを読み込むと、ウォッチ商品の特売がここに並ぶ。</div>';
+}
+
+// ---------- ネット
+const links = p => { const k = encodeURIComponent(p.jan || p.n); return `<a class="btn" href="https://www.amazon.co.jp/s?k=${k}" target="_blank" rel="noopener">Amazon</a> <a class="btn" href="https://shopping.yahoo.co.jp/search?p=${k}" target="_blank" rel="noopener">Yahoo!</a>`; };
+function renderNet() {
+  const q = $('#q3').value.trim(), L = latest();
+  $('#netList').innerHTML = allProducts().filter(p => !q || p.n.includes(q)).slice(0, q ? 60 : 30).map(p => {
+    const m = S.map(s => L[p.id + '|' + s.id]).filter(r => r && r.price != null).sort((a, b) => a.price / (a.qty || 1) - b.price / (b.qty || 1))[0];
+    return `<div class="prod"><div><div>${esc(p.n)}</div><div class="muted">${m ? `店頭最安 ${yen(m.price)}円（${esc(sname(m.sid))}）` : '店頭記録なし'}${p.jan ? '・JAN ' + esc(p.jan) : ''}</div></div><div class="row" style="flex:none;gap:6px">${links(p)}</div></div>`;
+  }).join('');
+}
+$('#q3').addEventListener('input', renderNet);
+
+// ---------- 商品詳細
+function openProduct(id) {
+  const p = pmap()[id]; if (!p) return;
+  const recs = allRecs().filter(r => r.pid === id).sort((a, b) => b.fy - a.fy || (b.date || '').localeCompare(a.date || ''));
+  $('#dlgTitle').textContent = p.n;
+  $('#dlgBody').innerHTML = `<p class="muted">${esc(p.c)}・比較単位 ${esc(p.u)}${p.jan ? '・JAN ' + esc(p.jan) : '・JAN未登録（撮影時に自動登録）'}</p><div class="row">${links(p)}</div>
+  <h2>価格履歴</h2><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">価格</th><th>区分</th><th>情報源</th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#dlg').showModal();
+}
+$('#dlgClose').onclick = () => $('#dlg').close();
+
+// ---------- 初期データ・バックアップ
+const readJSON = f => new Promise((ok, ng) => { const fr = new FileReader(); fr.onload = () => { try { ok(JSON.parse(fr.result)); } catch (e) { ng(e); } }; fr.readAsText(f); });
+$('#seedFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const d = await readJSON(f); if (!d.stores || !d.products || !d.records) throw new Error('形式が違う'); D.seed = d; save(); loadSeed(d); renderAll(); }
+  catch (err) { $('#seedInfo').textContent = '読み込めない：' + err.message; }
+});
+$('#exportBtn').onclick = () => {
+  const out = {...D, key: undefined, seed: undefined, exported: new Date().toISOString()};
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], {type: 'application/json'}));
+  a.download = `price-watch-backup-${TODAY}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  flash('#bkStatus', `書き出した（店頭記録 ${D.obs.length}件）`);
+};
+$('#importFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const b = await readJSON(f), seen = new Set(D.obs.map(o => o.ts + o.pid + o.sid));
+    const add = (b.obs || []).filter(o => !seen.has(o.ts + o.pid + o.sid));
+    D.obs.push(...add); Object.assign(D.prodx, b.prodx || {}); Object.assign(D.geo, b.geo || {}); D.flyer.push(...(b.flyer || []));
+    save(); renderAll(); flash('#bkStatus', `読み込んだ（追加 ${add.length}件）`);
+  } catch (err) { flash('#bkStatus', '読み込めない：' + err.message); }
+});
+
+// ---------- タブ・起動
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-current', x === b));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
+});
+function renderAll() {
+  renderStores(); renderQuick(); renderList(); renderSale(); renderNet();
+  $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
+  $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
+}
+(async () => {
+  if (D.seed) loadSeed(D.seed);
+  else { try { const r = await fetch('seed.json'); if (r.ok) loadSeed(await r.json()); } catch (e) {} }
+  renderAll();
+  if (!P.length) document.querySelector('nav button[data-v=set]').click();
+  else if (Object.keys(D.geo).length) locate(false);
+})();
+}
