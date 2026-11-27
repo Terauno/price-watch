@@ -394,6 +394,72 @@ $('#autoSet').checked = !!D.autoConfirm;
 document.addEventListener('visibilitychange', () => { if (document.hidden && H.stream) closeHover(); });
 
 
+
+// ---------- レシート取り込み
+let RC = null;
+$('#receipt').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  document.querySelector('nav button[data-v=shop]').click();
+  flash('#scanStatus', 'レシートを読み取り中…（10〜20秒）'); $('#scanResult').innerHTML = '';
+  try {
+    let {blob} = await shrink(f, 2400);
+    const j = await gemini(`日本の店舗のレシート画像。次のJSONだけを返す。
+{"store":店名,"date":"YYYY-MM-DD"（読めなければnull）,"items":[{"line":レシート上の品名そのまま,"qty":個数（なければ1）,"price":1点あたりの実際の支払額（税込・値引き後の数値）,"discount":値引き額（なければnull）,"match_id":下の商品一覧で同じ商品のID（無ければnull）,"score":一致度0〜1}]}
+- 値引き・割引・クーポンの行は、直前の品目のdiscountとして反映し、独立した品目にしない。
+- 外税表示のレシートは、税率（軽減税率の印がある品目は8%、それ以外は10%）を掛けて税込に直し、1円未満は切り捨て。
+- 小計・合計・税・ポイント・支払方法の行は含めない。
+- 容量違いは別商品として扱う。
+店舗一覧：${S.map(s => s.n).join('、')}
+商品一覧:
+${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+    blob = null;
+    const sid = (S.find(s => j.store && (String(j.store).includes(s.n) || s.n.includes(j.store))) || {}).id || D.store || '';
+    const pm = pmap();
+    const items = (j.items || []).filter(i => i && i.price != null && i.line).map(i => {
+      const al = sid && (D.alias[sid] || {})[normTag(i.line)];
+      const pid = al && pm[al] ? al : (pm[i.match_id] && (i.score ?? 0) >= .8 ? i.match_id : '');
+      return {...i, pid, by: al && pm[al] ? '覚えた表記' : pid ? 'AI判定' : ''};
+    });
+    RC = {sid, store: j.store || '', date: /^\d{4}-\d{2}-\d{2}$/.test(j.date || '') ? j.date : TODAY, items};
+    renderReceipt(); flash('#scanStatus', `${items.length}品目を読み取り。記録する品目を確認`);
+  } catch (err) { flash('#scanStatus', 'レシートを読み取れなかった：' + err.message); }
+});
+function renderReceipt() {
+  const opts = sel => '<option value="">（記録しない／商品を選ぶ）</option>' + allProducts().map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.n)}</option>`).join('');
+  const L = latest();
+  $('#scanResult').innerHTML = `<div class="card" style="margin-top:10px">
+    <b>レシート：${esc(RC.store || '店名不明')}</b>
+    <div class="row"><div><label for="rcStore">店舗</label><select id="rcStore"><option value="">（選択）</option>${S.map(s => `<option value="${esc(s.id)}" ${s.id === RC.sid ? 'selected' : ''}>${esc(s.n)}</option>`).join('')}</select></div>
+    <div><label for="rcDate">購入日</label><input id="rcDate" type="date" value="${esc(RC.date)}"></div></div>
+    <p class="muted">商品を選んだ品目だけを記録。一覧にない品目は「記録しない」のままで可。選んだ品名はこの店の表記として覚える。</p>
+    ${RC.items.map((i, k) => { const prev = i.pid && RC.sid ? L[i.pid + '|' + RC.sid] : null; return `<div class="prod" style="display:block">
+      <div class="row" style="justify-content:space-between"><span style="flex:1 1 60%">${esc(i.line)}${i.qty > 1 ? ` ×${esc(i.qty)}` : ''}${i.discount ? ' <span class="pill sale">値引</span>' : ''}</span><b style="flex:0 0 auto">${yen(i.price)}円</b></div>
+      <select data-rc="${k}" style="margin-top:4px">${opts(i.pid)}</select>
+      <div class="muted">${i.by ? '特定：' + esc(i.by) : ''}${prev && prev.price != null ? `　前回 ${yen(prev.price)}円` : ''}</div></div>`; }).join('')}
+    <div class="row" style="margin-top:10px"><button class="primary" id="rcSave">選んだ品目を記録</button><button id="rcCancel" style="flex:0 1 110px">取り消し</button></div></div>`;
+  $('#scanResult').querySelectorAll('[data-rc]').forEach(s => s.onchange = () => { const i = RC.items[s.dataset.rc]; i.pid = s.value; i.by = s.value ? '選択' : ''; });
+  $('#rcStore').onchange = e => { RC.sid = e.target.value; };
+  $('#rcDate').onchange = e => { RC.date = e.target.value || TODAY; };
+  $('#rcCancel').onclick = () => { RC = null; $('#scanResult').innerHTML = ''; flash('#scanStatus', ''); };
+  $('#rcSave').onclick = () => {
+    if (!RC.sid) { flash('#scanStatus', '店舗を選択'); return; }
+    const date = RC.date, fy = fyOf(date);
+    const dup = new Set(D.obs.filter(o => o.src === 'レシート').map(o => [o.pid, o.sid, o.date, o.price].join('|')));
+    let n = 0, skip = 0;
+    for (const i of RC.items) {
+      if (!i.pid) continue;
+      D.alias[RC.sid] = D.alias[RC.sid] || {}; D.alias[RC.sid][normTag(i.line)] = i.pid;
+      const key = [i.pid, RC.sid, date, i.price].join('|'); if (dup.has(key)) { skip++; continue; } dup.add(key);
+      const prev = latest()[i.pid + '|' + RC.sid];
+      D.obs.push({pid: i.pid, sid: RC.sid, price: Number(i.price), type: i.discount ? '特売' : '通常', qty: prev?.qty ?? 1, src: 'レシート', note: 'レシート購入価格' + (i.discount ? `（値引${yen(i.discount)}円）` : ''), date, fy, avail: '販売', ts: Date.now() + n});
+      n++;
+    }
+    save(); renderAll(); RC = null;
+    $('#scanResult').innerHTML = `<p class="pill ok" style="font-size:15px;padding:6px 12px">${n}品目を記録した${skip ? `（重複${skip}件は除外）` : ''}</p>`;
+    flash('#scanStatus', '');
+  };
+}
+
 // ---------- 簡易確認リスト
 function renderQuick() {
   const q = $('#q').value.trim(), L = latest();
