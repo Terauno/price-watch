@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b9';
+const APP_VER = 'Rev.0.1b10';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -93,9 +93,10 @@ function puBlock(x, j, p, prev) {
   const u0 = p && pu && (!amt || pu.d === ad) ? p.u : amt && ad ? proposeU(parseU(amt + amtU0)?.n, ad) : (p?.u || '1個');
   const amtU = amtU0 || (pu && ['g', 'ml'].includes(pu.d) ? pu.d : '個');
   const us = AMT_U.includes(amtU) ? AMT_U : [amtU, ...AMT_U];
-  const pb = (j.pb ?? prev?.pb) ? 'checked' : '';
+  const pb = (j.pb ?? prev?.pb) ? 'checked' : '', br = j.maker ?? j.brand ?? '';
   return `<div class="row"><div><label for="${x}Ex">価格（税抜・円）</label><input id="${x}Ex" inputmode="decimal" value="${esc(ex ?? '')}"></div><div><label for="${x}In">税込（${rate}%）</label><input id="${x}In" inputmode="decimal" value="${esc(ex != null ? inTax(ex, rate) : '')}"></div><div><label for="${x}Type">区分</label><select id="${x}Type">${typeOpts(j.price_type)}</select></div></div>
   <div class="row"><div><label for="${x}Amt">内容量（合計）</label><input id="${x}Amt" inputmode="decimal" value="${esc(amt)}" placeholder="例 200g×6 → 1200"></div><div style="flex:0 1 90px"><label for="${x}AmtU">単位</label><select id="${x}AmtU">${us.map(u => `<option ${u === amtU ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div><div style="flex:0 1 90px;align-self:flex-end"><label class="hvauto" style="color:var(--ink);font-size:14px;min-height:44px"><input type="checkbox" id="${x}Pb" ${pb}>PB品</label></div></div>
+  <div class="row"><div><label for="${x}Br">銘柄（メーカー・ブランド）</label><input id="${x}Br" value="${esc(br)}" placeholder="例：ブルドック、トップバリュ"></div></div>
   <label for="${x}U">比較単位（候補をタップ／直接入力も可）</label><div class="row" id="${x}Uc" style="flex-wrap:wrap;gap:6px">${unitChoices(ad || pu?.d || '個', u0).map(u => `<button type="button" class="chip" data-u="${esc(u)}" aria-pressed="${u === u0}">${esc(u)}</button>`).join('')}<input id="${x}U" value="${esc(u0)}" style="flex:0 1 100px"></div>
   <div id="${x}Up" style="margin-top:4px"></div>`;
 }
@@ -117,13 +118,13 @@ function getPU(x, prev) {
   const g = s => $('#' + x + s), na = g('Type').value === '取扱なし', u = g('U').value.trim() || '1個';
   const amt = Number(g('Amt').value) || null, amtU = amt ? g('AmtU').value : null;
   return {na, price: na ? null : Number(g('Ex').value) || null, priceIn: na ? null : Number(g('In').value) || null, type: na ? '' : g('Type').value, avail: na ? '取扱なし' : '販売',
-    u, amt, amtU, qty: qtyOf(amt, amtU, u) ?? prev?.qty ?? 1, pb: g('Pb').checked};
+    u, amt, amtU, qty: qtyOf(amt, amtU, u) ?? prev?.qty ?? 1, pb: g('Pb').checked, brand: g('Br').value.trim()};
 }
 
 function allRecs() {
   const a = [];
   R.forEach((r, i) => { const k = 'r' + i, x = D.recx[k]; if (x?.del) return;
-    a.push({key: k, fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行', ...(x || {}), edited: !!x}); });
+    a.push({key: k, fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行', ...(x || {}), edited: !!(x && ('price' in x || 'type' in x || 'avail' in x))}); });
   for (const o of D.obs) a.push({...o, key: 'o' + o.ts, carried: false, avail: o.avail || '販売'});
   // 数量は「記録時の比較単位」あたりの数。現在の比較単位に換算する（単位を変えても過去の単価が正しく出る）
   const qo = D.qty || {}, pm = pmap(), P0 = new Map(P.map(p => [p.id, p.u]));
@@ -143,7 +144,7 @@ function latest() {
 // 同じ店・同じ区分に銘柄が複数あれば、各銘柄の最新値のうち最新年度で単価が最も安いものを代表にする
 function latestTier() {
   const it = {}, rank = x => x.fy * 1e5 + (x.carried ? 0 : 5e4) + (x.date ? Number(x.date.replace(/-/g, '')) % 1e4 : 0);
-  for (const r of allRecs()) { const k = r.pid + '|' + r.sid + '|' + (r.pb ? 'PB' : 'M') + '|' + normTag(r.item || ''), o = it[k]; if (!o || rank(r) >= rank(o)) it[k] = r; }
+  for (const r of allRecs()) { const k = r.pid + '|' + r.sid + '|' + (r.pb ? 'PB' : 'M') + '|' + normTag((r.brand || '') + (r.item || '')), o = it[k]; if (!o || rank(r) >= rank(o)) it[k] = r; }
   const m = {}, upr = r => r.price == null ? 1e12 : r.price / (r.qty || 1);
   for (const k in it) { const r = it[k], t = k.split('|').slice(0, 3).join('|'), o = m[t];
     if (!o || r.fy > o.fy || (r.fy === o.fy && upr(r) < upr(o))) m[t] = r; }
@@ -302,7 +303,7 @@ async function callModel(model, parts, think) {
 async function gemini(prompt, blob, kind = 'fast') {
   if (!D.key) throw new Error('設定でGeminiのAPIキーを登録');
   if (!D.ai[kind].model) await pickModel();
-  const blobs = Array.isArray(blob) ? blob : [blob];
+  const blobs = (Array.isArray(blob) ? blob : [blob]).filter(Boolean);
   const b64s = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); })));
   const parts = [{text: prompt}, ...b64s.map(d => ({inline_data: {mime_type: 'image/jpeg', data: d}}))];
   const main = D.ai[kind].model, other = D.ai[kind === 'fast' ? 'deep' : 'fast'].model;
@@ -491,7 +492,7 @@ function renderScan(j, pid, src = '店頭撮影') {
   $('#sp').onchange = () => {
     const v = $('#sp').value; if (!v) { $('#spNewWrap').hidden = false; return; }
     const c = getPU('sp', prev);
-    renderScan({...j, price_ex: c.price, price_in: null, tax_rate: null, total_qty: c.amt, qty_unit: c.amtU || j.qty_unit, pb: c.pb, price_type: c.na ? '取扱なし' : c.type}, v, src);
+    renderScan({...j, price_ex: c.price, price_in: null, tax_rate: null, total_qty: c.amt, qty_unit: c.amtU || j.qty_unit, pb: c.pb, maker: c.brand, price_type: c.na ? '取扱なし' : c.type}, v, src);
   };
   $('#spSave').onclick = () => {
     const c = getPU('sp', prev);
@@ -502,7 +503,7 @@ function renderScan(j, pid, src = '店頭撮影') {
       if (j.jan && !pm[id].jan) D.prodx[id] = {...(D.prodx[id] || {}), jan: j.jan};
       if (c.u !== pm[id].u) D.prodx[id] = {...(D.prodx[id] || {}), u: c.u};
     }
-    saveObs({pid: id, sid: D.store, price: c.price, priceIn: c.priceIn, type: c.type, avail: c.avail, qty: c.qty, qtyU: c.u, amt: c.amt, amtU: c.amtU, pb: c.pb, src, item: src === '手入力' ? '' : (j.name || ''), note: j.period ? '期間 ' + j.period : ''});
+    saveObs({pid: id, sid: D.store, price: c.price, priceIn: c.priceIn, type: c.type, avail: c.avail, qty: c.qty, qtyU: c.u, amt: c.amt, amtU: c.amtU, pb: c.pb, brand: c.brand, src, item: src === '手入力' ? '' : (j.name || ''), note: j.period ? '期間 ' + j.period : ''});
     $('#scanResult').innerHTML = '<p class="pill ok" style="font-size:15px;padding:6px 12px">記録した</p>';
   };
 }
@@ -672,7 +673,7 @@ function resolveHv(j) {
 // 入力中の値を残したまま画面を描き直す
 function keepHv() {
   if (!H.result || !$('#hvEx')) return;
-  const c = getPU('hv'); Object.assign(H.result.j, {price_ex: c.price, price_in: null, tax_rate: null, total_qty: c.amt, qty_unit: c.amtU || H.result.j.qty_unit, pb: c.pb, price_type: c.na ? '取扱なし' : c.type});
+  const c = getPU('hv'); Object.assign(H.result.j, {price_ex: c.price, price_in: null, tax_rate: null, total_qty: c.amt, qty_unit: c.amtU || H.result.j.qty_unit, pb: c.pb, maker: c.brand, price_type: c.na ? '取扱なし' : c.type});
 }
 function renderHv() {
   const pm = pmap(), r = H.result, j = r?.j || {}, pid = r ? r.pid : H.janPid;
@@ -730,10 +731,10 @@ function commit(same) {
   let o;
   if (same || !c) {
     if (!prev || prev.price == null) { setMsg('価格を入力'); return; }
-    o = {price: prev.price, priceIn: null, type: '通常', avail: '販売', qty: prev.qty, qtyU: pmap()[pid]?.u, amt: prev.amt ?? null, amtU: prev.amtU ?? null, pb: !!prev.pb};
+    o = {price: prev.price, priceIn: null, type: '通常', avail: '販売', qty: prev.qty, qtyU: pmap()[pid]?.u, amt: prev.amt ?? null, amtU: prev.amtU ?? null, pb: !!prev.pb, brand: prev.brand || ''};
   } else {
     if (pmap()[pid] && c.u !== pmap()[pid].u) D.prodx[pid] = {...(D.prodx[pid] || {}), u: c.u};
-    o = {price: c.price, priceIn: c.priceIn, type: c.type, avail: c.avail, qty: c.qty, qtyU: c.u, amt: c.amt, amtU: c.amtU, pb: c.pb};
+    o = {price: c.price, priceIn: c.priceIn, type: c.type, avail: c.avail, qty: c.qty, qtyU: c.u, amt: c.amt, amtU: c.amtU, pb: c.pb, brand: c.brand};
   }
   saveObs({pid, sid: D.store, ...o, src: same ? '同額確認' : 'かざし読取', item: r?.j.name || r?.j.tag_name || '', note: r?.j.period ? '期間 ' + r.j.period : ''});
   H.doneThumb = H.lastThumb; H.doneJan = H.jan;
@@ -817,7 +818,7 @@ function renderShelf() {
       }
       const u = pmap()[pid].u;
       if (r.tag_name) { D.alias[D.store] = D.alias[D.store] || {}; D.alias[D.store][normTag(r.tag_name)] = pid; }
-      D.obs.push({pid, sid: D.store, price: r.ex, priceIn: r.price_in ?? null, type: r.price_type === '特売' ? '特売' : '通常', avail: '販売', qty: qtyOf(r.total_qty, r.qty_unit, u) ?? 1, qtyU: u, amt: Number(r.total_qty) || null, amtU: r.total_qty ? r.qty_unit : null, pb: !!r.pb, src: '棚まとめ', item: r.name || r.tag_name || '', note: r.period ? '期間 ' + r.period : '', date: TODAY, fy: CUR_FY, ts: Date.now() + k});
+      D.obs.push({pid, sid: D.store, price: r.ex, priceIn: r.price_in ?? null, type: r.price_type === '特売' ? '特売' : '通常', avail: '販売', qty: qtyOf(r.total_qty, r.qty_unit, u) ?? 1, qtyU: u, amt: Number(r.total_qty) || null, amtU: r.total_qty ? r.qty_unit : null, pb: !!r.pb, brand: r.maker || '', src: '棚まとめ', item: r.name || r.tag_name || '', note: r.period ? '期間 ' + r.period : '', date: TODAY, fy: CUR_FY, ts: Date.now() + k});
       n++;
     });
     save(); navigator.vibrate?.([30, 60, 30]); resetSession(`${n}品を記録した。次の棚へ`);
@@ -883,7 +884,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && H.s
 // ---------- レシート取り込み
 let RC = null;
 const LIST = () => `店舗一覧：${S.map(s => s.n).join('、')}\n商品一覧:\n${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`;
-const RC_SCHEMA = `{"store":店名,"date":"YYYY-MM-DD"（読めなければnull）,"items":[{"line":レシート上の品名そのまま,"item":正式な商品名（略称を補って。例：ロート養潤水α）,"generic":一般的な品目名（例：目薬、牛乳、トイレットペーパー）,"category":カテゴリ（例：医薬品、乳製品、日用品）,"qty":個数（なければ1）,"price":1点あたりの実際の支払額（税込・値引き後の数値）,"reduced":軽減税率の対象（※・★などの印。食品）ならtrue、標準税率ならfalse,"pb":${PB_HINT},"discount":値引き額（なければnull）,"match_id":下の商品一覧で同じ商品のID（無ければnull）,"score":一致度0〜1}]}`;
+const RC_SCHEMA = `{"store":店名,"date":"YYYY-MM-DD"（読めなければnull）,"items":[{"line":レシート上の品名そのまま,"item":正式な商品名（略称を補って。例：ロート養潤水α）,"generic":一般的な品目名（例：目薬、牛乳、トイレットペーパー）,"category":カテゴリ（例：医薬品、乳製品、日用品）,"qty":個数（なければ1）,"price":1点あたりの実際の支払額（税込・値引き後の数値）,"reduced":軽減税率の対象（※・★などの印。食品）ならtrue、標準税率ならfalse,"pb":${PB_HINT},"maker":メーカー・ブランド名またはnull,"discount":値引き額（なければnull）,"match_id":下の商品一覧で同じ商品のID（無ければnull）,"score":一致度0〜1}]}`;
 const RC_RULES = `- 値引き・割引・クーポンの行は、直前の品目のdiscountとして反映し、独立した品目にしない。
 - 外税表示のレシートは、税率（軽減税率の印がある品目は8%、それ以外は10%）を掛けて税込に直し、1円未満は切り捨て。
 - 小計・合計・税・ポイント・支払方法の行は含めない。
@@ -952,7 +953,7 @@ function renderReceipt() {
       const key = [i.pid, RC.sid, date, i.price].join('|'); if (dup.has(key)) { skip++; continue; } dup.add(key);
       const prev = latest()[i.pid + '|' + RC.sid], cat = pmap()[i.pid]?.c;
       const rt = i.reduced === true ? Number(D.tax.red) : i.reduced === false ? Number(D.tax.std) : rateOf(cat);
-      D.obs.push({pid: i.pid, sid: RC.sid, price: exFrom(i.price, rt), priceIn: Number(i.price), type: i.discount ? '特売' : '通常', qty: prev?.qty ?? 1, qtyU: pmap()[i.pid]?.u, amt: prev?.amt ?? null, amtU: prev?.amtU ?? null, pb: !!i.pb, src: 'レシート', item: i.item || i.line, note: 'レシート購入価格' + (i.discount ? `（値引${yen(i.discount)}円）` : ''), date, fy, avail: '販売', ts: Date.now() + n});
+      D.obs.push({pid: i.pid, sid: RC.sid, price: exFrom(i.price, rt), priceIn: Number(i.price), type: i.discount ? '特売' : '通常', qty: prev?.qty ?? 1, qtyU: pmap()[i.pid]?.u, amt: prev?.amt ?? null, amtU: prev?.amtU ?? null, pb: !!i.pb, brand: i.maker || '', src: 'レシート', item: i.item || i.line, note: 'レシート購入価格' + (i.discount ? `（値引${yen(i.discount)}円）` : ''), date, fy, avail: '販売', ts: Date.now() + n});
       n++;
     }
     save(); renderAll(); RC = null;
@@ -972,7 +973,7 @@ function renderQuick() {
 $('#q').addEventListener('input', renderQuick);
 $('#quickList').addEventListener('click', e => {
   const s = e.target.closest('[data-same]');
-  if (s) { const id = s.dataset.same, r = latest()[id + '|' + D.store]; saveObs({pid: id, sid: D.store, price: r.price, type: '通常', qty: r.qty, qtyU: pmap()[id]?.u, amt: r.amt ?? null, amtU: r.amtU ?? null, pb: !!r.pb, src: '同額確認'}); return; }
+  if (s) { const id = s.dataset.same, r = latest()[id + '|' + D.store]; saveObs({pid: id, sid: D.store, price: r.price, type: '通常', qty: r.qty, qtyU: pmap()[id]?.u, amt: r.amt ?? null, amtU: r.amtU ?? null, pb: !!r.pb, brand: r.brand || '', item: r.item || '', src: '同額確認'}); return; }
   const m = e.target.closest('[data-man]'); if (m) { manual(m.dataset.man); return; }
   const a = e.target.closest('[data-p]'); if (a) { e.preventDefault(); openProduct(a.dataset.p); }
 });
@@ -1009,11 +1010,12 @@ function renderList() {
     if (!r) return lab ? `<div class="muted" style="font-size:12px">${tag}—</div>` : '';
     if (r.price == null) return `<div class="muted">${tag}${esc(r.avail)}</div>`;
     const u = r.price / (r.qty || 1);
-    return `<div class="${u === min ? 'best' : ''} ${r.carried ? 'carried' : ''}">${tag}${yen(r.price)}${r.type === '特売' ? ' <span class="pill sale">特</span>' : ''}${r.qty && r.qty !== 1 ? `<div class="muted">@${yen(up1(u))}</div>` : ''}</div>`;
+    const bn = r.brand || '';
+    return `<div class="${u === min ? 'best' : ''} ${r.carried ? 'carried' : ''}">${bn ? `<div class="muted" style="font-size:10px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:6em;margin-left:auto">${esc(bn)}</div>` : ''}${tag}${yen(r.price)}${r.type === '特売' ? ' <span class="pill sale">特</span>' : ''}${r.qty && r.qty !== 1 ? `<div class="muted">@${yen(up1(u))}</div>` : ''}</div>`;
   };
   const row = p => {
     const hasPB = used.some(s => T[p.id + '|' + s.id + '|PB']);
-    const tiers = hasPB ? ['M', 'PB'] : [null], get = (s, t) => t ? T[p.id + '|' + s.id + '|' + t] : L[p.id + '|' + s.id];
+    const tiers = hasPB ? ['M', 'PB'] : [null], get = (s, t) => t ? T[p.id + '|' + s.id + '|' + t] : (T[p.id + '|' + s.id + '|M'] || L[p.id + '|' + s.id]);
     const mins = {}, best = {};
     for (const t of tiers) { const ups = used.map(s => get(s, t)).map(r => r && r.price != null ? r.price / (r.qty || 1) : null).filter(v => v != null); best[t] = ups.length ? Math.min(...ups) : null; mins[t] = ups.length > 1 ? best[t] : null; }
     const gap = hasPB && best.M != null && best.PB != null ? best.PB - best.M : null;
@@ -1138,7 +1140,7 @@ function openProduct(id) {
     <div class="row"><select id="pe_mt"><option value="">（統合先を選ぶ）</option>${allProducts().filter(x => x.id !== id).sort((a, b) => (b.c === p.c) - (a.c === p.c) || a.n.localeCompare(b.n, 'ja')).map(x => `<option value="${esc(x.id)}">${x.c === p.c ? '' : '［' + esc(x.c) + '］'}${esc(x.n)}</option>`).join('')}</select><button id="pe_merge" style="flex:0 1 90px">統合</button></div>
     <div class="row" style="margin-top:8px"><button id="pe_hide">この商品を非表示</button>${/^N/.test(id) && !recs.length ? '<button id="pe_del">削除（記録なし）</button>' : ''}</div>
   </details>
-  <h2>価格履歴</h2><p class="muted" style="margin:0 0 4px">行の「修正」で価格・区分を直す、または削除。</p><div id="recEdit"></div><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">税抜</th><th>区分</th><th>情報源</th><th></th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}${r.item ? '<div class="muted">' + esc(r.item) + '</div>' : ''}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}${r.pb ? ' <span class="pill">PB</span>' : ''}${r.price != null ? `<div class="muted">${r.amt ? esc(r.amt) + esc(r.amtU || '') + '・' : ''}@${yen(up1(r.price / (r.qty || 1)))}</div>` : ''}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.edited ? '（修正済）' : ''}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td><td><button data-ek="${esc(r.key)}" style="min-height:34px;font-size:13px;padding:4px 8px">修正</button></td></tr>`).join('')}</tbody></table></div>`;
+  <h2>価格履歴</h2><p class="muted" style="margin:0 0 4px">行の「修正」で価格・区分を直す、または削除。</p><div id="recEdit"></div><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">税抜</th><th>区分</th><th>情報源</th><th></th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}${r.brand || r.item ? '<div class="muted">' + (r.brand ? '<b>' + esc(r.brand) + '</b> ' : '') + esc(r.item || '') + '</div>' : ''}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}${r.pb ? ' <span class="pill">PB</span>' : ''}${r.price != null ? `<div class="muted">${r.amt ? esc(r.amt) + esc(r.amtU || '') + '・' : ''}@${yen(up1(r.price / (r.qty || 1)))}</div>` : ''}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.edited ? '（修正済）' : ''}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td><td><button data-ek="${esc(r.key)}" style="min-height:34px;font-size:13px;padding:4px 8px">修正</button></td></tr>`).join('')}</tbody></table></div>`;
   $('#pe_save').onclick = () => {
     const x = {...(D.prodx[id] || {})};
     for (const [k, f] of [['n', 'pe_n'], ['c', 'pe_c'], ['u', 'pe_u']]) { const v = $('#' + f).value.trim(); if (v) x[k] = v; }
@@ -1169,6 +1171,7 @@ function editRec(key, pid) {
   const t = r.avail === '取扱なし' ? '取扱なし' : r.type;
   $('#recEdit').innerHTML = `<div class="card recx"><b>${esc(sname(r.sid))}・${r.fy}年度${r.date ? '・' + esc(r.date) : ''}</b>
     <div class="row"><div><label for="re_p">価格（税抜・円）</label><input id="re_p" inputmode="decimal" value="${esc(r.price ?? '')}"></div><div><label for="re_t">区分</label><select id="re_t">${typeOpts(t)}</select></div></div>
+    <div class="row"><div><label for="re_b">銘柄</label><input id="re_b" value="${esc(r.brand || '')}"></div><div style="flex:0 1 90px;align-self:flex-end"><label class="hvauto" style="color:var(--ink);font-size:14px;min-height:44px"><input type="checkbox" id="re_pb" ${r.pb ? 'checked' : ''}>PB品</label></div></div>
     ${isObs ? `<div class="row"><div><label for="re_d">日付</label><input id="re_d" type="date" value="${esc(r.date)}"></div><div><label for="re_s">店舗</label><select id="re_s">${SALL.map(s => `<option value="${esc(s.id)}" ${s.id === r.sid ? 'selected' : ''}>${esc(s.n)}</option>`).join('')}</select></div></div>` : ''}
     <div class="row" style="margin-top:8px"><button class="primary" id="re_save">修正を保存</button><button id="re_del">この記録を削除</button><button id="re_close" style="flex:0 1 80px">閉じる</button></div></div>`;
   $('#recEdit').scrollIntoView({block: 'nearest'});
@@ -1177,7 +1180,7 @@ function editRec(key, pid) {
   $('#re_save').onclick = () => {
     const na = $('#re_t').value === '取扱なし', price = na ? null : Number($('#re_p').value);
     if (!na && !price) { alert('価格を入力（見当たらない商品は区分を「取扱なし」に）'); return; }
-    const ch = {price, type: na ? '' : $('#re_t').value, avail: na ? '取扱なし' : '販売'};
+    const ch = {price, type: na ? '' : $('#re_t').value, avail: na ? '取扱なし' : '販売', brand: $('#re_b').value.trim(), pb: $('#re_pb').checked};
     if (isObs) { Object.assign(o, ch, {edited: true}); const d = $('#re_d').value; if (d) { o.date = d; o.fy = fyOf(d); } o.sid = $('#re_s').value || o.sid; }
     else D.recx[key] = {...(D.recx[key] || {}), ...ch};
     done('記録を修正した');
@@ -1231,6 +1234,109 @@ $('#importFile').addEventListener('change', async e => {
   } catch (err) { flash('#bkStatus', '読み込めない：' + err.message); }
 });
 
+
+// ---------- 比較グループへの組み替え（銘柄名の商品を品目名にまとめ、旧商品名は記録の銘柄に残す）
+let RG = null;
+$('#rgAsk').onclick = async () => {
+  const ps = allProducts(); if (!ps.length) return;
+  flash('#rgStatus', `AIで組み替え案を作成中…（${ps.length}品・20〜40秒）`); $('#rgBox').innerHTML = '';
+  try {
+    const j = await gemini(`日本の家計の価格比較アプリの商品一覧。各商品を「比較グループ（品目）」と「銘柄」に分ける案を作り、次のJSONだけを返す。
+{"items":[{"id":ID,"group":比較グループ名,"brand":銘柄（メーカー・ブランド・シリーズ名。品目名だけの商品はnull）,"amount":商品名に書かれた内容量の数値（書かれていなければnull。推測しない）,"amount_unit":"g","ml","個","枚","m","食"などまたはnull}]}
+比較グループの決め方：
+- 銘柄・メーカー・PB違いは同じグループ（例：ブルドック中濃ソースとデリシャス中濃ソース → 中濃ソース）。
+- 種類・味・用途が違えば別グループ（例：中濃ソースとウスターソースは別。袋麺は味噌・醤油・塩で分ける）。
+- 内容量違いは同じグループ（単価で比べる）。
+- すでに品目名の商品（牛乳、豆乳など）はそのままの名前をgroupに、brandはnull。
+- グループ名は短い一般名詞（例：醤油、キャノーラ油、カップ麺（味噌）、トイレ用洗浄剤）。
+商品一覧（ID:名前｜カテゴリ）:
+${ps.map(p => `${p.id}:${p.n}｜${p.c}`).join('\n')}`, null, 'deep');
+    const pm = pmap();
+    RG = (j.items || []).filter(i => pm[i.id] && i.group).map(i => {
+      const p = pm[i.id], g = String(i.group).trim(), br = i.brand ? String(i.brand).trim() : '';
+      return {id: i.id, old: p.n, group: g, brand: br, amt: Number(i.amount) || '', amtU: i.amount_unit || '', on: normTag(g) !== normTag(p.n) || !!br};
+    }).sort((a, b) => a.group.localeCompare(b.group, 'ja'));
+    renderRG(); flash('#rgStatus', `${RG.length}品の案。グループ名・銘柄・内容量を確認し、チェックした行を適用` + secs());
+  } catch (e) { flash('#rgStatus', '組み替え案を作れなかった：' + e.message); }
+};
+function renderRG() {
+  if (!RG) { $('#rgBox').innerHTML = ''; return; }
+  const groups = [...new Set(RG.map(r => r.group))], n = {}; for (const r of RG) n[r.group] = (n[r.group] || 0) + 1;
+  $('#rgBox').innerHTML = `<datalist id="rgGroups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+    <div class="row" style="margin:6px 0"><button id="rgAll" style="flex:0 1 auto">すべてチェック</button><button id="rgNone" style="flex:0 1 auto">すべて外す</button></div>` +
+    RG.map((r, k) => `<div class="prod" style="display:block;padding:8px 0${r.on ? '' : ';opacity:.6'}">
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-rgk="${k}" ${r.on ? 'checked' : ''} style="width:22px;height:22px;flex:none"><span style="flex:1"><span class="muted">${esc(r.old)}</span> → <b>${esc(r.group)}</b>${n[r.group] > 1 ? ` <span class="pill">${n[r.group]}品を統合</span>` : ''}</span></label>
+      <div class="row"><div><label>比較グループ</label><input data-rgg="${k}" list="rgGroups" value="${esc(r.group)}"></div><div><label>銘柄</label><input data-rgb="${k}" value="${esc(r.brand)}" placeholder="（なし）"></div></div>
+      <div class="row"><div><label>内容量（商品名から）</label><input data-rga="${k}" inputmode="decimal" value="${esc(r.amt)}"></div><div style="flex:0 1 90px"><label>単位</label><select data-rgu="${k}"><option value=""></option>${AMT_U.map(u => `<option ${u === r.amtU ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div></div></div>`).join('') +
+    `<div class="row" style="margin-top:10px"><button class="primary" id="rgApply">チェックした行を適用</button><button id="rgCancel" style="flex:0 1 100px">やめる</button></div>`;
+  const box = $('#rgBox');
+  box.querySelectorAll('[data-rgk]').forEach(e => e.onchange = () => { RG[e.dataset.rgk].on = e.checked; e.closest('.prod').style.opacity = e.checked ? '' : .6; });
+  box.querySelectorAll('[data-rgg]').forEach(e => e.onchange = () => { RG[e.dataset.rgg].group = e.value.trim(); RG[e.dataset.rgg].on = true; renderRG(); });
+  box.querySelectorAll('[data-rgb]').forEach(e => e.oninput = () => { RG[e.dataset.rgb].brand = e.value.trim(); });
+  box.querySelectorAll('[data-rga]').forEach(e => e.oninput = () => { RG[e.dataset.rga].amt = Number(e.value) || ''; });
+  box.querySelectorAll('[data-rgu]').forEach(e => e.onchange = () => { RG[e.dataset.rgu].amtU = e.value; });
+  $('#rgAll').onclick = () => { RG.forEach(r => r.on = true); renderRG(); };
+  $('#rgNone').onclick = () => { RG.forEach(r => r.on = false); renderRG(); };
+  $('#rgCancel').onclick = () => { RG = null; renderRG(); flash('#rgStatus', ''); };
+  $('#rgApply').onclick = applyRG;
+}
+function applyRG() {
+  const rows = RG.filter(r => r.on && r.group); if (!rows.length) return;
+  if (!confirm(`${rows.length}品を組み替える？（「元に戻す」で取り消せる）`)) return;
+  D.rgUndoAt = Date.now(); D.rgUndo = JSON.stringify({prodx: D.prodx, merge: D.merge, recx: D.recx, obs: D.obs, alias: D.alias, qty: D.qty || {}, order: D.order || []});
+  const recs = allRecs(), heads = {};
+  // 既存の品目名の商品（今回の対象外）があれば、そこへまとめる
+  const act = new Set(rows.map(r => r.id));
+  for (const p of allProducts()) if (!act.has(p.id)) heads[normTag(p.n)] = heads[normTag(p.n)] || p.id;
+  let renamed = 0, merged = 0;
+  for (const r of rows) {
+    const pm = pmap(), p = pm[r.id]; if (!p) continue;
+    const a = r.amt && r.amtU ? parseU(r.amt + r.amtU) : null;
+    // 1) この商品の記録に銘柄・品名・内容量を書き込む（すでに入っていれば上書きしない）
+    for (const x of recs.filter(x => x.pid === r.id || mergedTo(x.pid) === r.id)) {
+      const ch = {};
+      if (r.brand && !x.brand) ch.brand = r.brand;
+      if (!x.item) ch.item = r.old;
+      const xd = parseU(x.qtyU)?.d;
+      if (a && !x.amt && (!xd || xd !== a.d)) { ch.amt = Number(r.amt); ch.amtU = r.amtU; }
+      else if (a && !x.amt && xd === a.d && (x.qty || 1) === 1) {   // 重さ・容量の単位なのに数量が未記録 → 内容量から補う
+        const q = qtyOf(r.amt, r.amtU, p.u); if (q && q !== 1) Object.assign(ch, {amt: Number(r.amt), amtU: r.amtU, qty: q, qtyU: p.u});
+      }
+      if (!Object.keys(ch).length) continue;
+      if (x.key[0] === 'o') Object.assign(D.obs.find(o => 'o' + o.ts === x.key), ch);
+      else D.recx[x.key] = {...(D.recx[x.key] || {}), ...ch};
+    }
+    // 2) 内容量が分かり、比較単位が個数のままなら、比較単位を重さ・容量に切り替えて数量を直す
+    if (a && parseU(p.u)?.d !== a.d) {
+      const nu = proposeU(a.n, a.d);
+      for (const x of allRecs().filter(x => x.pid === r.id && x.amt)) {
+        const q = qtyOf(x.amt, x.amtU, nu); if (q == null) continue;
+        if (x.key[0] === 'o') Object.assign(D.obs.find(o => 'o' + o.ts === x.key), {qty: q, qtyU: nu});
+        else D.recx[x.key] = {...(D.recx[x.key] || {}), qty: q, qtyU: nu};
+      }
+      D.prodx[r.id] = {...(D.prodx[r.id] || {}), u: nu};
+    }
+    // 3) 同じグループの先頭があれば統合、なければ自分を改名して先頭にする
+    const g = normTag(r.group), head = heads[g];
+    if (head && head !== r.id) {
+      D.merge[r.id] = head;
+      for (const sid in D.alias) for (const t in D.alias[sid]) if (D.alias[sid][t] === r.id) D.alias[sid][t] = head;
+      if (p.jan && !pmap()[head]?.jan) D.prodx[head] = {...(D.prodx[head] || {}), jan: p.jan};
+      merged++;
+    } else {
+      heads[g] = r.id;
+      if (r.group !== p.n) { D.prodx[r.id] = {...(D.prodx[r.id] || {}), n: r.group}; renamed++; }
+    }
+  }
+  RG = null; save(); renderAll();
+  flash('#rgStatus', `組み替えた：改名 ${renamed}品・統合 ${merged}品。旧商品名は各記録の銘柄・品名に残した`);
+}
+$('#rgUndo').onclick = () => {
+  if (!D.rgUndo || !confirm('直前の組み替えを元に戻す？（組み替え後に取った記録は残す）')) return;
+  const later = D.obs.filter(o => (o.ts || 0) > (D.rgUndoAt || 0));
+  Object.assign(D, JSON.parse(D.rgUndo)); D.obs.push(...later); D.rgUndo = null; save(); renderAll(); flash('#rgStatus', '組み替えを元に戻した');
+};
+
 // ---------- 消費税率の設定
 function renderTax() {
   $('#taxRed').value = D.tax.red; $('#taxStd').value = D.tax.std;
@@ -1261,7 +1367,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
 });
 function renderAll() {
-  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats(); renderHiddenProds(); renderNag(); renderTax();
+  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats(); renderHiddenProds(); renderNag(); renderTax(); $('#rgUndo').hidden = !D.rgUndo;
   $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${SEED_S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
   $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
 }

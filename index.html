@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b9">
+<meta name="pw-version" content="Rev.0.1b10">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -224,6 +224,13 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
       <p class="muted">商品の画面（商品名をタップ）で「非表示」「統合」ができる。ここから元に戻せる。</p>
       <div id="hiddenProds"></div>
     </div>
+    <div class="card">
+      <b>比較グループへの組み替え</b>
+      <p class="muted">「ブルドック中濃ソース」のような銘柄名の商品を「中濃ソース」などの品目名にまとめる。旧商品名は各記録の銘柄・品名として残るので、どの銘柄がいくらだったかは消えない。AIが案を作り、確認してから適用する。</p>
+      <div class="row"><button id="rgAsk" class="primary">AIで組み替え案を作る</button><button id="rgUndo" hidden>元に戻す</button></div>
+      <div class="status" id="rgStatus"></div>
+      <div id="rgBox"></div>
+    </div>
     <details class="card" id="advanced">
       <summary><b style="white-space:nowrap">詳細設定</b><span class="muted">AIモデル・読み取りの調整・初期データ</span></summary>
       <h3 style="font-size:16px;margin:14px 0 4px">AIモデル（用途別）</h3>
@@ -272,6 +279,6 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b9"></script>
+<script src="app.js?v=Rev.0.1b10"></script>
 </body>
 </html>
