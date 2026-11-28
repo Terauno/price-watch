@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b6';
+const APP_VER = 'Rev.0.1b7';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -821,7 +821,21 @@ function renderSale() {
 }
 
 // ---------- ネット
-const links = p => { const k = encodeURIComponent(p.jan || p.n); return `<a class="btn" href="https://www.amazon.co.jp/s?k=${k}" target="_blank" rel="noopener">Amazon</a> <a class="btn" href="https://shopping.yahoo.co.jp/search?p=${k}" target="_blank" rel="noopener">Yahoo!</a>`; };
+// ネット検索：JANコード → 最後に記録した具体的な品名 → 商品名 の順で検索語を選ぶ
+const NET_OFF0 = ['加工食品', '冷凍食品', '食肉加工品', '肉', '食料品(その他)'];   // 初期設定でネット比較しないカテゴリ
+const netOn = c => !(D.netOff || NET_OFF0).includes(c);
+const lastItem = id => (D.obs.filter(o => o.pid === id && o.item).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.ts || 0) - (a.ts || 0))[0] || {}).item;
+const links = p => {
+  if (!netOn(p.c)) return `<span class="muted">カテゴリ「${esc(p.c)}」はネット比較の対象外（設定で変更可）</span>`;
+  const q = p.jan || lastItem(p.id) || p.n, k = encodeURIComponent(q);
+  return `<a class="btn" href="https://www.amazon.co.jp/s?k=${k}" target="_blank" rel="noopener">Amazon</a> <a class="btn" href="https://shopping.yahoo.co.jp/search?p=${k}" target="_blank" rel="noopener">Yahoo!</a><span class="muted" style="flex:1 1 100%">検索語：${esc(p.jan ? 'バーコード' : q)}</span>`;
+};
+function renderNetCats() {
+  const el = $('#netCats'); if (!el) return;
+  const cats = [...new Set(allProducts().map(x => x.c))].sort((a, b) => a.localeCompare(b, 'ja'));
+  el.innerHTML = cats.map(c => `<label class="hvauto" style="color:var(--ink);font-size:14px;min-height:36px"><input type="checkbox" data-net="${esc(c)}" ${netOn(c) ? 'checked' : ''}>${esc(c)}</label>`).join('');
+  el.querySelectorAll('[data-net]').forEach(x => x.onchange = () => { const off = new Set(D.netOff || NET_OFF0); x.checked ? off.delete(x.dataset.net) : off.add(x.dataset.net); D.netOff = [...off]; save(); });
+}
 
 
 // ---------- 商品詳細
@@ -886,7 +900,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
 });
 function renderAll() {
-  renderStores(); renderQuick(); renderList(); renderSale();
+  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats();
   $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
   $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
 }

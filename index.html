@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b6">
+<meta name="pw-version" content="Rev.0.1b7">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -221,6 +221,9 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
         <div style="align-self:flex-end"><button id="cfgReset">既定に戻す</button></div>
       </div>
       <p class="muted">既定：静止0.3秒／送信間隔2.5秒／自動確定2秒／レシート待ち1.5秒／画像1400px。画像を小さくすると速くなるが、細かい文字が読みにくくなる。</p>
+      <h3 style="font-size:16px;margin:14px 0 4px">ネット比較の対象カテゴリ</h3>
+      <p class="muted">チェックしたカテゴリの商品だけ、詳細画面に Amazon・Yahoo! の検索リンクを出す。</p>
+      <div id="netCats" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div>
       <h3 style="font-size:16px;margin:14px 0 4px">初期データ（2023〜2026年度の移行データ）</h3>
       <p class="muted" id="seedInfo"></p>
       <span class="btn">seed.json を読み込む<input id="seedFile" type="file" accept=".json,application/json"></span>
@@ -241,6 +244,6 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b6"></script>
+<script src="app.js?v=Rev.0.1b7"></script>
 </body>
 </html>
