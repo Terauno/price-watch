@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b5';
+const APP_VER = 'Rev.0.1b6';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -327,7 +327,7 @@ function renderScan(j, pid, src = '店頭撮影') {
   <div id="spNewWrap" ${pid ? 'hidden' : ''}><label for="spName">新規商品の名前</label><input id="spName" value="${src === '手入力' ? '' : esc(j.name || '')}" placeholder="例：明治おいしい牛乳 1000ml"></div>
   <div class="row"><div><label for="spPrice">価格（円）</label><input id="spPrice" inputmode="decimal" value="${esc(j.price ?? '')}"></div>
   <div><label for="spType">区分</label><select id="spType"><option ${j.price_type !== '特売' ? 'selected' : ''}>通常</option><option ${j.price_type === '特売' ? 'selected' : ''}>特売</option></select></div>
-  <div><label for="spQty">比較単位数量</label><input id="spQty" inputmode="decimal" value="${esc(prev?.qty ?? 1)}"></div></div>
+  <div><label for="spQty">比較単位数量</label><input id="spQty" inputmode="decimal" value="${esc(autoQty(pm[pid]?.u, j) ?? prev?.qty ?? 1)}"></div></div>
   <div class="row" style="margin-top:12px"><button class="primary" id="spSave">この内容で記録</button></div>`;
   $('#sp').onchange = () => { $('#spNewWrap').hidden = !!$('#sp').value; };
   $('#spSave').onclick = () => {
@@ -336,6 +336,7 @@ function renderScan(j, pid, src = '店頭撮影') {
     let id = $('#sp').value;
     if (!id) { const nm = $('#spName').value.trim(); if (!nm) { flash('#scanStatus', '商品を選ぶか、新規商品の名前を入力'); return; } id = 'N' + Date.now(); D.prodx[id] = {n: nm, c: '未分類', u: j.qty_unit || '1個', jan: j.jan || ''}; }
     else if (j.jan && !pm[id].jan) D.prodx[id] = {...(D.prodx[id] || {}), jan: j.jan};
+    { const q = Number($('#spQty').value), pv = latest()[id + '|' + D.store]; if (q && q !== (pv?.qty ?? 1)) { D.qty = D.qty || {}; D.qty[id + '|' + D.store] = q; } }
     saveObs({pid: id, sid: D.store, price, type: $('#spType').value, qty: Number($('#spQty').value) || null, src, item: src === '手入力' ? '' : (j.name || ''), note: j.period ? '期間 ' + j.period : ''});
     $('#scanResult').innerHTML = '<p class="pill ok" style="font-size:15px;padding:6px 12px">記録した</p>';
   };
@@ -464,7 +465,11 @@ ${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, H.frames.map(f => f.blo
     if (j.is_receipt) { await receiptFromHover(true); return; }
     if (j.same_item === false && H.frames.length > 1) { const last = H.frames[H.frames.length - 1]; resetSession('別の商品を検出'); H.frames = [last]; H.lastEvidence = Date.now(); H.again = true; return; }
     H.tag = H.tag || !!j.has_price_tag; H.prod = H.prod || !!j.has_product; chips();
-    if (!j.has_price_tag && !H.result) { setMsg('棚札（値札）も映して止める' + secs()); return; }
+    if (!j.has_price_tag) {
+      if (H.result && H.result.j.price != null) return;                  // 価格が読めている結果は残す
+      if (!(j.has_product || (j.candidates || []).length || H.jan)) { setMsg('棚札（値札）も映して止める' + secs()); return; }
+      resolveHv(j); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
+    }
     resolveHv(j);
   } catch (e) { if (sid === H.sid) setMsg('読み取りエラー：' + e.message); }
   finally { H.pending = false; if (H.again && sid === H.sid) ask(); }
@@ -475,8 +480,16 @@ function resolveHv(j) {
   if (!pid && al && pm[al]) { pid = al; how = 'この店の棚札表記'; }
   const cands = (j.candidates || []).filter(c => pm[c.id]).sort((a, b) => b.score - a.score);
   if (!pid && cands[0] && cands[0].score >= .85 && !(cands[1] && cands[1].score >= .75)) { pid = cands[0].id; how = 'AI判定'; }
+  const typed = Number($('#hvPrice')?.value); if (j.price == null && typed) j.price = typed;
   H.result = {j, pid, how, cands}; setMsg('内容を確認して確定' + secs());
   renderHv(); maybeAuto();
+}
+// 比較単位（例 100ml）と読み取った内容量（例 1000ml）から数量（例 10）を求める
+function autoQty(u, j) {
+  const m = String(u || '').normalize('NFKC').match(/^(\d*\.?\d*)\s*(kg|g|ml|l|個|枚|本|m|ロール|袋|パック)/i); if (!m || !j?.qty || !j?.qty_unit) return null;
+  const conv = (n, t) => { t = t.toLowerCase(); return t === 'kg' ? [n * 1000, 'g'] : t === 'l' ? [n * 1000, 'ml'] : [n, t]; };
+  const [bn, bu] = conv(Number(m[1] || 1), m[2]), [qn, qu] = conv(Number(j.qty), String(j.qty_unit).normalize('NFKC'));
+  return bu === qu && bn > 0 ? Math.round(qn / bn * 100) / 100 : null;
 }
 function renderHv() {
   const pm = pmap(), r = H.result, j = r?.j || {}, pid = r ? r.pid : H.janPid;
@@ -492,14 +505,18 @@ function renderHv() {
       <input id="hvName" style="margin-top:6px" placeholder="新規商品の名前" value="${esc(j.name || j.tag_name || '')}">`;
   }
   if (r) h += `<div class="row" style="margin-top:8px"><div><label for="hvPrice">価格（円）</label><input id="hvPrice" inputmode="decimal" value="${esc(price ?? '')}"></div><div><label for="hvType">区分</label><select id="hvType"><option ${j.price_type !== '特売' ? 'selected' : ''}>通常</option><option ${j.price_type === '特売' ? 'selected' : ''}>特売</option></select></div></div>`;
+  if (r) { const q = autoQty(p?.u, j) ?? prev?.qty ?? 1;
+    h += `<div class="row"><div><label for="hvQty">数量（比較単位 ${esc(p?.u || '1個')} あたり）</label><input id="hvQty" inputmode="decimal" value="${esc(q)}"></div><div style="align-self:flex-end">${p ? '<button id="hvUnit">比較単位を変更</button>' : ''}</div></div>`; }
   // 確定ボタンは操作する手の親指側に寄せる（左手：左から 記録→同額→やり直す／右手：その逆）
-  const bts = [r ? '<button class="primary big2" id="hvRec">記録</button>' : '', prev && prev.price != null ? '<button class="big2" id="hvSame">同額で確認</button>' : '', '<button id="hvReset" style="flex:0 1 110px;white-space:nowrap">やり直す</button>'].filter(Boolean);
+  const bts = [r ? '<button class="primary big2" id="hvRec">記録</button>' : '<button class="big2" id="hvManual">価格を入力</button>', prev && prev.price != null ? '<button class="big2" id="hvSame">同額で確認</button>' : '', '<button id="hvReset" style="flex:0 1 110px;white-space:nowrap">やり直す</button>'].filter(Boolean);
   if (D.hand === 'right') bts.reverse();
   h += `<div class="row" style="margin-top:10px">${bts.join('')}</div><div id="hvAutoMsg" class="muted"></div>`;
   $('#hvSheet').innerHTML = h;
   $('#hvSheet').querySelectorAll('[data-cand]').forEach(b => b.onclick = () => { H.result.pid = b.dataset.cand; H.result.how = '選択'; renderHv(); });
   $('#hvSel')?.addEventListener('change', e => { if (e.target.value) { H.result.pid = e.target.value; H.result.how = '選択'; renderHv(); } });
   $('#hvSame')?.addEventListener('click', () => commit(true));
+  $('#hvManual')?.addEventListener('click', () => { H.result = {j: {}, pid: H.janPid, how: H.janPid ? 'バーコード' : '', cands: []}; renderHv(); setMsg('価格を入力して記録'); setTimeout(() => $('#hvPrice')?.focus(), 100); });
+  $('#hvUnit')?.addEventListener('click', () => openProduct(pid));
   $('#hvRec')?.addEventListener('click', () => commit(false));
   $('#hvReset').onclick = () => { H.doneThumb = null; H.doneJan = null; resetSession(''); };
 }
@@ -526,7 +543,9 @@ function commit(same) {
   const prev = latest()[pid + '|' + D.store];
   const price = same ? prev.price : Number($('#hvPrice')?.value);
   if (!price) { setMsg('価格を入力'); return; }
-  saveObs({pid, sid: D.store, price, type: same ? '通常' : $('#hvType').value, qty: prev?.qty ?? 1, src: same ? '同額確認' : 'かざし読取', item: r?.j.name || r?.j.tag_name || '', note: r?.j.period ? '期間 ' + r.j.period : ''});
+  const qty = Number($('#hvQty')?.value) || prev?.qty || 1;
+  if (qty !== (prev?.qty ?? 1)) { D.qty = D.qty || {}; D.qty[pid + '|' + D.store] = qty; }
+  saveObs({pid, sid: D.store, price, type: same ? '通常' : $('#hvType').value, qty, src: same ? '同額確認' : 'かざし読取', item: r?.j.name || r?.j.tag_name || '', note: r?.j.period ? '期間 ' + r.j.period : ''});
   H.doneThumb = H.lastThumb; H.doneJan = H.jan;
   navigator.vibrate?.([30, 60, 30]);
   resetSession(`記録した：${(pmap()[pid] || {}).n || ''} ${yen(price)}円。次の商品へ`);
@@ -827,7 +846,7 @@ function openProduct(id) {
     if (!x.n) { x.n = p.n; } D.prodx[id] = x;
     D.qty = D.qty || {};
     $('#dlgBody').querySelectorAll('[data-q]').forEach(e => { const v = Number(e.value); if (v > 0) D.qty[id + '|' + e.dataset.q] = v; });
-    save(); renderAll(); $('#dlg').close();
+    save(); renderAll(); $('#dlg').close(); if ($('#hover').classList.contains('on') && (H.result || H.janPid)) renderHv();
   };
   $('#dlg').showModal();
 }
