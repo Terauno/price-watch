@@ -82,6 +82,7 @@ dialog::backdrop{background:#0008}
 #hvAim.rc~#hvShot,#hvAim.rc~#hvRc,#hvAim.rc~#hvState{display:none}
 #hvSheet{position:absolute;left:0;right:0;bottom:0;max-height:48%;overflow:auto;background:var(--bg);border-radius:16px 16px 0 0;padding:12px 14px calc(12px + env(safe-area-inset-bottom))}
 #hvSheet:empty{display:none}
+#modelNotice[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -148,14 +149,42 @@ dialog::backdrop{background:#0008}
       <b>AI読み取り（Gemini）</b>
       <label for="key">APIキー（この端末内にのみ保存）</label>
       <input id="key" type="password" autocomplete="off" placeholder="AIza...">
-      <label for="model">モデル</label>
-      <div class="row"><select id="model"><option value="">（キー保存後に自動選択）</option></select><button id="keySave" class="primary" style="flex:0 1 120px">保存・接続確認</button></div>
+      <div class="row" style="margin-top:8px"><button id="keySave" class="primary">保存・接続確認</button></div>
       <div class="status" id="keyStatus"></div>
+    </div>
+    <div class="card">
+      <b>AIモデル（用途別）</b>
+      <p class="muted">店頭は速さ優先、レシート・チラシは読解力優先が目安。「試験」で応答時間を確認できる。</p>
+      <label for="m_fast">店頭（かざす読み取り・棚札の撮影）</label>
+      <div class="row"><select id="m_fast"></select><select id="t_fast" style="flex:0 1 130px" aria-label="考える量（店頭）"></select><button id="test_fast" style="flex:0 1 70px">試験</button></div>
+      <label for="m_deep">レシート・チラシ</label>
+      <div class="row"><select id="m_deep"></select><select id="t_deep" style="flex:0 1 130px" aria-label="考える量（レシート・チラシ）"></select><button id="test_deep" style="flex:0 1 70px">試験</button></div>
+      <p class="muted">右側は「考える量」。少ないほど速いが、複雑な読み取りでは誤りが増えることがある。</p>
+      <div class="status on" id="modelNotice" hidden></div>
+      <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoUp">新しいおすすめモデルが出たら自動で切り替える</label>
+      <p class="muted">モデル一覧は3日ごとに自動で確認。提供が終わったモデルは、おすすめに自動で切り替える。</p>
+      <div class="row"><button id="refreshModels">モデル一覧を今すぐ更新</button></div>
+    </div>
+    <div class="card">
+      <b>かざして読み取りの調整</b>
+      <div class="row">
+        <div><label for="c_still">静止とみなす時間（秒）</label><input id="c_still" type="number" step="0.1" min="0.2" inputmode="decimal"></div>
+        <div><label for="c_gap">AIへの送信間隔（秒）</label><input id="c_gap" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
+      </div>
+      <div class="row">
+        <div><label for="c_auto">自動確定までの時間（秒）</label><input id="c_auto" type="number" step="0.5" min="1" inputmode="decimal"></div>
+        <div><label for="c_rcWait">レシート検出後の待ち時間（秒）</label><input id="c_rcWait" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
+      </div>
+      <div class="row">
+        <div><label for="c_res">AIに送る画像の大きさ（px）</label><input id="c_res" type="number" step="100" min="600" max="2000" inputmode="numeric"></div>
+        <div style="align-self:flex-end"><button id="cfgReset">既定に戻す</button></div>
+      </div>
+      <p class="muted">既定：静止0.5秒／送信間隔2.5秒／自動確定2秒／レシート待ち1.5秒／画像1000px。画像を小さくすると速くなるが、細かい文字が読みにくくなる。</p>
     </div>
     <div class="card">
       <b>かざして読み取り</b>
       <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoSet">自動確定モード</label>
-      <p class="muted">バーコードか覚えた棚札の表記で商品が特定でき、価格が前回と同じなら、2秒後に自動で記録（画面に触れると取消）。</p>
+      <p class="muted">バーコードか覚えた棚札の表記で商品が特定でき、価格が前回と同じなら、「自動確定までの時間」の後に自動で記録（画面に触れると取消）。</p>
     </div>
     <div class="card">
       <b>初期データ（2023〜2026年度の移行データ）</b>

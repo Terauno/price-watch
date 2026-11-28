@@ -66,69 +66,150 @@ function locate(manual) {
 $('#geoBtn').onclick = () => locate(true);
 
 // ---------- AI（Gemini）
-async function callModel(model, parts) {
+const CFG0 = {still: 500, gap: 2500, auto: 2000, rcWait: 1500, res: 1000};
+D.cfg = {...CFG0, ...(D.cfg || {})};
+D.ai = Object.assign({fast: {model: '', think: 'minimal'}, deep: {model: '', think: 'low'}}, D.ai || {});
+if (D.model && !D.ai.fast.model) D.ai.fast.model = D.model;   // 旧設定からの引き継ぎ
+let LAST_MS = 0;
+const NOTHINK = new Set();   // 考える量の指定を受け付けなかったモデル
+const KIND = {fast: '店頭（かざす・棚札）', deep: 'レシート・チラシ'};
+async function callModel(model, parts, think) {
+  const gen = {responseMimeType: 'application/json'};
+  if (think && think !== 'auto' && !NOTHINK.has(model)) gen.thinkingConfig = {thinkingLevel: think};
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': D.key},
-    body: JSON.stringify({contents: [{role: 'user', parts}], generationConfig: {responseMimeType: 'application/json', temperature: 0}})
+    body: JSON.stringify({contents: [{role: 'user', parts}], generationConfig: gen})
   });
   let j = {}; try { j = await res.json(); } catch (e) {}
-  if (!res.ok) { const e = new Error(`[${res.status}] ${j.error?.status || ''} ${j.error?.message || ''}`.trim()); e.status = res.status; e.body = j.error?.message || ''; throw e; }
+  if (!res.ok) {
+    // 考える量の指定に非対応のモデルは、指定を外してやり直す
+    if (res.status === 400 && gen.thinkingConfig && /think/i.test(j.error?.message || '')) { NOTHINK.add(model); return callModel(model, parts, 'auto'); }
+    const e = new Error(`[${res.status}] ${j.error?.status || ''} ${j.error?.message || ''}`.trim()); e.status = res.status; e.body = j.error?.message || ''; throw e;
+  }
   const c = j.candidates?.[0];
   const t = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!t) throw new Error(`応答が空（${c?.finishReason || j.promptFeedback?.blockReason || '理由不明'}）`);
   return t;
 }
-async function gemini(prompt, blob) {
+async function gemini(prompt, blob, kind = 'fast') {
   if (!D.key) throw new Error('設定でGeminiのAPIキーを登録');
-  if (!D.model) await pickModel();
+  if (!D.ai[kind].model) await pickModel();
   const blobs = Array.isArray(blob) ? blob : [blob];
   const b64s = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); })));
   const parts = [{text: prompt}, ...b64s.map(d => ({inline_data: {mime_type: 'image/jpeg', data: d}}))];
-  const tried = [], cands = [D.model, ...(D.models || []).filter(m => m !== D.model)].slice(0, 4);
-  let last;
+  const main = D.ai[kind].model, other = D.ai[kind === 'fast' ? 'deep' : 'fast'].model;
+  const cands = [...new Set([main, other, ...(D.models || [])].filter(Boolean))].slice(0, 3);
+  const tried = []; let last;
   for (const m of cands) {
+    const t0 = performance.now();
     try {
-      const t = await callModel(m, parts);
-      if (m !== D.model) { D.model = m; save(); }
+      const t = await callModel(m, parts, m === main ? D.ai[kind].think : 'auto');
+      LAST_MS = performance.now() - t0;
       try { return JSON.parse(t.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1')); }
       catch (e) { throw new Error('応答を解釈できない：' + t.slice(0, 80)); }
     } catch (e) {
       last = e; tried.push(m);
-      // モデル固有のエラー（存在しない・非対応・枠超過）のみ次のモデルへ
-      if (!(e.status === 404 || e.status === 429 || (e.status === 400 && /model|support|deprecat|not found/i.test(e.body)))) break;
+      if (!(e.status === 404 || e.status === 429 || e.status === 503 || (e.status === 400 && /model|support|deprecat|not found/i.test(e.body)))) break;
     }
   }
   throw new Error(last.message + (tried.length > 1 ? `（試したモデル：${tried.join('、')}）` : `（モデル：${tried[0]}）`));
 }
-async function pickModel() {
+const secs = () => LAST_MS ? `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒）` : '';
+const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+function bestOf(ms, re) { return ms.filter(n => re.test(n) && !/preview|exp/.test(n)).sort((a, b) => ver(b) - ver(a))[0]; }
+// モデル一覧の取得と、新モデルへの追随
+const recFor = (ms, k) => k === 'fast'
+  ? (bestOf(ms, /flash-lite/) || bestOf(ms, /hydrogen/) || bestOf(ms, /flash/) || ms[0] || '')
+  : (bestOf(ms, /hydrogen/) || bestOf(ms, /flash$/) || bestOf(ms, /flash/) || ms[0] || '');
+async function pickModel(silent) {
   const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': D.key}});
   const j = await res.json(); if (!res.ok) throw new Error(j.error?.message || res.status);
   const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''))
-    .filter(n => /^gemini/.test(n) && !/tts|image|embed|audio|live|veo|imagen|robotics|computer|native/.test(n));
-  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
-  const score = n => ver(n) * 10 + (/flash/.test(n) ? 3 : 0) + (/lite/.test(n) ? -1 : 0) + (/preview|exp/.test(n) ? -5 : 0) + (/pro|ultra/.test(n) ? -2 : 0);
-  ms.sort((a, b) => score(b) - score(a));
-  $('#model').innerHTML = ms.map(n => `<option ${n === D.model ? 'selected' : ''}>${esc(n)}</option>`).join('') || '<option value="">利用可能なモデルなし</option>';
-  D.models = ms;
-  if (!D.model || !ms.includes(D.model)) D.model = ms[0] || '';
-  save(); return ms;
+    .filter(n => /^gemini/.test(n) && !/tts|image|embed|audio|live|veo|imagen|robotics|computer|native/.test(n))
+    .sort((a, b) => ver(b) - ver(a) || a.localeCompare(b));
+  const seen = new Set(D.modelsSeen || []), first = !seen.size;
+  const fresh = first ? [] : ms.filter(n => !seen.has(n));
+  D.models = ms; D.modelsSeen = [...new Set([...seen, ...ms])]; D.modelsAt = Date.now();
+  const notes = [];
+  D.modelNotice = D.modelNotice || {};
+  for (const k of ['fast', 'deep']) {
+    const cur = D.ai[k].model, rec = recFor(ms, k);
+    if (!cur || !ms.includes(cur)) {               // 未設定、または提供終了 → 推奨へ自動で切り替え
+      if (cur) notes.push(`${KIND[k]}用の ${cur} が一覧から消えたため ${rec} に切り替えた`);
+      D.ai[k].model = rec; delete D.modelNotice[k]; continue;
+    }
+    if (rec && rec !== cur && !(D.modelSkip || []).includes(rec)) {
+      if (D.autoUpgrade) { D.ai[k].model = rec; NOTHINK.delete(rec); notes.push(`${KIND[k]}用を新しい ${rec} に切り替えた`); delete D.modelNotice[k]; }
+      else D.modelNotice[k] = rec;
+    } else delete D.modelNotice[k];
+  }
+  if (fresh.length) D.modelNews = fresh;
+  if (notes.length) D.modelLog = notes;
+  save(); renderAiSettings(); renderModelNotice();
+  return ms;
 }
+function renderModelNotice() {
+  const n = D.modelNotice || {}, ks = Object.keys(n);
+  let h = '';
+  if (D.modelLog?.length) h += `<p>${D.modelLog.map(esc).join('<br>')}</p>`;
+  if (D.modelNews?.length) h += `<p>新しく使えるようになったモデル：${D.modelNews.map(esc).join('、')}</p>`;
+  for (const k of ks) h += `<div class="row" style="margin-top:6px"><span style="flex:1 1 60%">${KIND[k]}用のおすすめ：<b>${esc(n[k])}</b>（現在 ${esc(D.ai[k].model)}）</span><button data-up="${k}" class="primary" style="flex:0 1 110px">切り替える</button><button data-skip="${k}" style="flex:0 1 90px">見送る</button></div>`;
+  if (h) h += `<div class="row" style="margin-top:6px"><button id="noticeOk" style="flex:0 1 120px">表示を閉じる</button></div>`;
+  $('#modelNotice').innerHTML = h; $('#modelNotice').hidden = !h;
+  document.querySelector('nav button[data-v=set] b').textContent = ks.length || D.modelNews?.length ? '設定●' : '設定';
+  $('#modelNotice').querySelectorAll('[data-up]').forEach(b => b.onclick = () => { const k = b.dataset.up; D.ai[k].model = n[k]; delete n[k]; save(); renderAiSettings(); renderModelNotice(); flash('#keyStatus', `${KIND[k]}用を ${D.ai[k].model} に切り替えた。「試験」で応答を確認できる`); });
+  $('#modelNotice').querySelectorAll('[data-skip]').forEach(b => b.onclick = () => { const k = b.dataset.skip; D.modelSkip = [...(D.modelSkip || []), n[k]]; delete n[k]; save(); renderModelNotice(); });
+  $('#noticeOk')?.addEventListener('click', () => { D.modelNews = []; D.modelLog = []; save(); renderModelNotice(); });
+}
+$('#autoUp').checked = !!D.autoUpgrade;
+$('#autoUp').onchange = e => { D.autoUpgrade = e.target.checked; save(); };
+$('#refreshModels').onclick = async () => {
+  if (!D.key) { flash('#keyStatus', '先にAPIキーを保存'); return; }
+  flash('#keyStatus', 'モデル一覧を更新中…');
+  try { const ms = await pickModel(); flash('#keyStatus', `モデル一覧を更新（${ms.length}件）` + (Object.keys(D.modelNotice || {}).length ? '。おすすめの切り替えあり' : '。現在の選択が最新のおすすめ')); }
+  catch (e) { flash('#keyStatus', '更新できない：' + e.message); }
+};
+const THINK = [['auto', 'モデル任せ'], ['minimal', '最小（最速）'], ['low', '低'], ['medium', '中'], ['high', '高（遅い）']];
+function renderAiSettings() {
+  for (const k of ['fast', 'deep']) {
+    const ms = D.models?.length ? D.models : [D.ai[k].model].filter(Boolean);
+    $(`#m_${k}`).innerHTML = ms.length ? ms.map(n => `<option ${n === D.ai[k].model ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">（キー保存後に自動選択）</option>';
+    $(`#t_${k}`).innerHTML = THINK.map(([v, l]) => `<option value="${v}" ${v === D.ai[k].think ? 'selected' : ''}>${l}</option>`).join('');
+  }
+  for (const k in CFG0) $(`#c_${k}`).value = D.cfg[k] / (k === 'res' ? 1 : 1000);
+}
+for (const k of ['fast', 'deep']) {
+  $(`#m_${k}`).onchange = e => { D.ai[k].model = e.target.value; save(); };
+  $(`#t_${k}`).onchange = e => { D.ai[k].think = e.target.value; NOTHINK.delete(D.ai[k].model); save(); };
+  $(`#test_${k}`).onclick = async () => {
+    if (!D.key) { flash('#keyStatus', '先にAPIキーを保存'); return; }
+    flash('#keyStatus', `${KIND[k]}用を試験中…`);
+    const t0 = performance.now();
+    try { await callModel(D.ai[k].model, [{text: '{"ok":true} とだけJSONで返す'}], D.ai[k].think); flash('#keyStatus', `${KIND[k]}用 ${D.ai[k].model}：応答OK（${((performance.now() - t0) / 1000).toFixed(1)}秒）`); }
+    catch (e) { flash('#keyStatus', `${KIND[k]}用 ${D.ai[k].model}：失敗 ${e.message}`); }
+  };
+}
+for (const k in CFG0) $(`#c_${k}`).onchange = e => { const v = Number(e.target.value); if (v > 0) { D.cfg[k] = k === 'res' ? Math.round(v) : Math.round(v * 1000); save(); } };
+$('#cfgReset').onclick = () => { D.cfg = {...CFG0}; D.ai.fast.think = 'minimal'; D.ai.deep.think = 'low'; save(); renderAiSettings(); flash('#keyStatus', '速度の設定を既定に戻した'); };
 $('#key').value = D.key;
-if (D.model) $('#model').innerHTML = `<option>${esc(D.model)}</option>`;
+renderAiSettings(); renderModelNotice();
+if (D.key && Date.now() - (D.modelsAt || 0) > 3 * 864e5) pickModel(true).catch(() => {});
 $('#keySave').onclick = async () => {
-  D.key = $('#key').value.trim(); D.model = ''; save();
+  D.key = $('#key').value.trim(); save();
   flash('#keyStatus', '接続確認中…');
   try {
     const ms = await pickModel(); renderAll();
     if (!ms.length) { flash('#keyStatus', '接続はできたが利用可能なモデルが見つからない'); return; }
-    let ok = '', errs = [];
-    for (const m of ms.slice(0, 4)) { try { await callModel(m, [{text: '{"ok":true} とだけJSONで返す'}]); ok = m; break; } catch (e) { errs.push(`${m}: ${e.message}`); } }
-    if (ok) { D.model = ok; save(); $('#model').value = ok; flash('#keyStatus', `接続OK。使用モデル：${ok}`); }
-    else flash('#keyStatus', '一覧は取得できたが、読み取りの実行に失敗：' + errs.join(' ／ '));
+    const out = [];
+    for (const k of ['fast', 'deep']) {
+      const t0 = performance.now();
+      try { await callModel(D.ai[k].model, [{text: '{"ok":true} とだけJSONで返す'}], D.ai[k].think); out.push(`${KIND[k]}：${D.ai[k].model} OK（${((performance.now() - t0) / 1000).toFixed(1)}秒）`); }
+      catch (e) { out.push(`${KIND[k]}：${D.ai[k].model} 失敗 ${e.message}`); }
+    }
+    flash('#keyStatus', out.join(' ／ '));
   }
   catch (e) { flash('#keyStatus', '接続できない：' + e.message); }
 };
-$('#model').onchange = () => { D.model = $('#model').value; save(); };
 
 // ---------- 画像（縮小・バーコード・破棄）
 async function decodeCode(src) {
@@ -162,7 +243,7 @@ ${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
     blob = null;
     j.jan = code || j.jan || null;
     renderScan(j, byJan?.id || (pm[j.match_id] ? j.match_id : ''));
-    flash('#scanStatus', code ? `バーコード：${code}` : '');
+    flash('#scanStatus', (code ? `バーコード：${code}` : '') + secs());
   } catch (err) { flash('#scanStatus', '読み取れなかった：' + err.message); }
 }
 for (const id of ['#cam', '#pick']) $(id).addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; onShot(f); });
@@ -221,7 +302,7 @@ function aimRect(v) {
 }
 function grab(v) {
   const r = aimRect(v); if (!r || r.w < 10 || r.h < 10) return null;
-  const k = Math.min(1, 1000 / Math.max(r.w, r.h));
+  const k = Math.min(1, D.cfg.res / Math.max(r.w, r.h));
   cv.width = Math.round(r.w * k); cv.height = Math.round(r.h * k);
   cv.getContext('2d').drawImage(v, r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
   tctx.drawImage(cv, 0, 0, 40, 30);
@@ -268,7 +349,7 @@ async function tick() {
     if (!H.sceneSince || d >= 30) H.sceneSince = now;
     let why = '';
     if (!same && isNew) {
-      if (H.stableSince && now - H.stableSince > 500) why = 'still';
+      if (H.stableSince && now - H.stableSince > D.cfg.still) why = 'still';
       else if (now - H.sceneSince > 1800) why = 'time';          // 揺れが続いても同じ場面を1.8秒映せば取り込む
       else if (H.codeFresh) why = 'code';                         // バーコードを読んだ瞬間の場面も取り込む
     }
@@ -285,7 +366,7 @@ async function receiptFromHover(auto) {
   $('#hvAim').classList.add('rc'); $('#hvSheet').innerHTML = '';
   setMsg(auto ? 'レシートを検出。画面全体で読み取ります（全体を映して止める）' : 'レシートとして画面全体で読み取ります（全体を映して止める）');
   $('#hvState').textContent = '';
-  await new Promise(r => setTimeout(r, 1500));
+  await new Promise(r => setTimeout(r, D.cfg.rcWait));
   H.rcBusy = false;
   if (!H.stream) return;
   const v = $('#hvVideo'), vw = v.videoWidth, vh = v.videoHeight;
@@ -305,7 +386,7 @@ async function ask(force) {
   H.pending = true; H.again = false;
   const sid = H.sid;
   try {
-    const wait = force ? 0 : Math.max(0, H.lastCall + 2500 - Date.now()); if (wait) await new Promise(r => setTimeout(r, wait));
+    const wait = force ? 0 : Math.max(0, H.lastCall + D.cfg.gap - Date.now()); if (wait) await new Promise(r => setTimeout(r, wait));
     if (sid !== H.sid || !H.frames.length) return;
     H.lastCall = Date.now(); H.calls = (H.calls || 0) + 1; setMsg('AIで確認中…');
     const n = H.frames.length;
@@ -319,7 +400,7 @@ ${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, H.frames.map(f => f.blo
     if (j.is_receipt) { await receiptFromHover(true); return; }
     if (j.same_item === false && H.frames.length > 1) { const last = H.frames[H.frames.length - 1]; resetSession('別の商品を検出'); H.frames = [last]; H.lastEvidence = Date.now(); H.again = true; return; }
     H.tag = H.tag || !!j.has_price_tag; H.prod = H.prod || !!j.has_product; chips();
-    if (!j.has_price_tag && !H.result) { setMsg('棚札（値札）も枠に入れて止める'); return; }
+    if (!j.has_price_tag && !H.result) { setMsg('棚札（値札）も枠に入れて止める' + secs()); return; }
     resolveHv(j);
   } catch (e) { if (sid === H.sid) setMsg('読み取りエラー：' + e.message); }
   finally { H.pending = false; if (H.again && sid === H.sid) ask(); }
@@ -330,7 +411,7 @@ function resolveHv(j) {
   if (!pid && al && pm[al]) { pid = al; how = 'この店の棚札表記'; }
   const cands = (j.candidates || []).filter(c => pm[c.id]).sort((a, b) => b.score - a.score);
   if (!pid && cands[0] && cands[0].score >= .85 && !(cands[1] && cands[1].score >= .75)) { pid = cands[0].id; how = 'AI判定'; }
-  H.result = {j, pid, how, cands}; setMsg('内容を確認して確定');
+  H.result = {j, pid, how, cands}; setMsg('内容を確認して確定' + secs());
   renderHv(); maybeAuto();
 }
 function renderHv() {
@@ -359,10 +440,10 @@ function maybeAuto() {
   const r = H.result; if (!D.autoConfirm || !r?.pid || !['バーコード', 'この店の棚札表記'].includes(r.how)) return;
   const prev = latest()[r.pid + '|' + D.store];
   if (!prev || prev.price == null || r.j.price !== prev.price) return;
-  let n = 2; $('#hvAutoMsg').textContent = `前回と同額。${n}秒後に自動で記録（画面に触れると取消）`;
+  let n = (D.cfg.auto / 1000).toFixed(1); $('#hvAutoMsg').textContent = `前回と同額。${n}秒後に自動で記録（画面に触れると取消）`;
   const cancel = () => { if (!H.autoT) return; clearTimeout(H.autoT); H.autoT = null; const m = $('#hvAutoMsg'); if (m) m.textContent = '自動記録を取り消した'; };
   $('#hover').addEventListener('pointerdown', cancel, {once: true});
-  H.autoT = setTimeout(() => { $('#hover').removeEventListener('pointerdown', cancel); commit(true); }, 2000);
+  H.autoT = setTimeout(() => { $('#hover').removeEventListener('pointerdown', cancel); commit(true); }, D.cfg.auto);
 }
 function commit(same) {
   clearTimeout(H.autoT); H.autoT = null;
@@ -428,7 +509,7 @@ async function readReceipt(f) {
 - 容量違いは別商品として扱う。
 店舗一覧：${S.map(s => s.n).join('、')}
 商品一覧:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob, 'deep');
     blob = null;
     const sid = (S.find(s => j.store && (String(j.store).includes(s.n) || s.n.includes(j.store))) || {}).id || D.store || '';
     const pm = pmap();
@@ -438,7 +519,7 @@ ${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
       return {...i, pid, by: al && pm[al] ? '覚えた表記' : pid ? 'AI判定' : ''};
     });
     RC = {sid, store: j.store || '', date: /^\d{4}-\d{2}-\d{2}$/.test(j.date || '') ? j.date : TODAY, items};
-    renderReceipt(); flash('#scanStatus', `${items.length}品目を読み取り。記録する品目を確認`);
+    renderReceipt(); flash('#scanStatus', `${items.length}品目を読み取り。記録する品目を確認` + secs());
   } catch (err) { flash('#scanStatus', 'レシートを読み取れなかった：' + err.message); }
 }
 function renderReceipt() {
@@ -526,7 +607,7 @@ $('#flyer').addEventListener('change', async e => {
 {"store":${fs ? JSON.stringify(sname(fs)) : 'チラシの店名'},"period":掲載期間の文字列,"date_from":"YYYY-MM-DD"またはnull,"date_to":"YYYY-MM-DD"またはnull,"items":[{"match_id":ID,"name":チラシ上の商品名,"price":税込価格(数値),"note":条件（お一人様1点、会員価格など）}]}
 今日は${TODAY}。店舗一覧：${S.map(s => s.n).join('、')}
 ウォッチ商品:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob, 'deep');
     blob = null;
     const sid = fs || (S.find(s => j.store && (String(j.store).includes(s.n) || s.n.includes(j.store))) || {}).id || '';
     const doc = {sid, store: j.store || '', period: j.period || '', from: j.date_from || TODAY, to: j.date_to || j.date_from || TODAY, captured: TODAY, items: (j.items || []).filter(i => pmap()[i.match_id] && i.price != null).slice(0, 60)};
