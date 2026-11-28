@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1';
+const APP_VER = 'Rev.0.1b4';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -20,16 +20,18 @@ let D;
 try { D = Object.assign(blank(), JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) { D = blank(); }
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { flash('#scanStatus', '保存領域がいっぱい。設定からバックアップを書き出して整理を'); } };
 let S = [], P = [], R = [];
-function loadSeed(d) { S = d.stores; P = d.products; R = d.records; }
+function orderStores() { const o = new Map((D.storeOrder || []).map((id, i) => [id, i])); S.sort((a, b) => (o.has(a.id) ? o.get(a.id) : 1e9) - (o.has(b.id) ? o.get(b.id) : 1e9)); }
+function loadSeed(d) { S = d.stores.slice(); P = d.products; R = d.records; orderStores(); }
 
 function flash(sel, msg) { const el = $(sel); el.textContent = msg; el.classList.toggle('on', !!msg); }
-const pmap = () => { const m = {}; for (const p of P) m[p.id] = {...p}; for (const k in D.prodx) { const x = D.prodx[k]; if (m[k]) { if (x.jan) m[k].jan = x.jan; } else m[k] = {id: k, n: x.n, c: x.c || '未分類', u: x.u || '1個', jan: x.jan}; } return m; };
+const pmap = () => { const m = {}; for (const p of P) m[p.id] = {...p}; for (const k in D.prodx) { const x = D.prodx[k]; if (m[k]) { for (const f of ['n', 'c', 'u', 'jan']) if (x[f]) m[k][f] = x[f]; } else m[k] = {id: k, n: x.n, c: x.c || '未分類', u: x.u || '1個', jan: x.jan}; } return m; };
 const allProducts = () => Object.values(pmap());
 const sname = id => (S.find(s => s.id === id) || {}).n || '';
 
 function allRecs() {
   const a = R.map(r => ({fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行'}));
   for (const o of D.obs) a.push({...o, carried: false, avail: o.avail || '販売'});
+  const qo = D.qty || {}; for (const r of a) { const v = qo[r.pid + '|' + r.sid]; if (v) r.qty = v; }   // 店ごとの比較単位数量の上書き
   return a;
 }
 function latest() {
@@ -40,11 +42,12 @@ function latest() {
 function saveObs(o) { D.obs.push({...o, date: TODAY, fy: CUR_FY, avail: '販売', ts: Date.now()}); save(); renderAll(); }
 
 // ---------- 店舗とGPS
-let geoPending = null, pendingFile = null;
+let geoPending = null;
+
 function renderStores(nearIds = []) {
   $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store}">${esc(s.n)}</button>`).join('');
   $('#flyerStore').innerHTML = '<option value="">（AIに判定させる）</option>' + S.map(s => `<option value="${esc(s.id)}">${esc(s.n)}</option>`).join('');
-  $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod"><div>${esc(s.n)}<div class="muted">${g ? `登録済み（半径${g.r}m）` : '未登録'}</div></div>${g ? `<button data-ungeo="${esc(s.id)}">登録解除</button>` : ''}</div>`; }).join('');
+  $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod" data-sid="${esc(s.id)}" style="align-items:center"><span class="hd" data-sdrag aria-label="並べ替え">≡</span><div style="flex:1">${esc(s.n)}<div class="muted">${g ? `位置：登録済み（半径${g.r}m）` : '位置：未登録'}</div></div>${g ? `<button data-ungeo="${esc(s.id)}">位置を解除</button>` : ''}</div>`; }).join('');
 }
 $('#storeChips').addEventListener('click', e => {
   const b = e.target.closest('[data-s]'); if (!b) return;
@@ -52,6 +55,27 @@ $('#storeChips').addEventListener('click', e => {
   if (geoPending) { D.geo[D.store] = {lat: geoPending.lat, lng: geoPending.lng, r: 100}; flash('#geoStatus', `${sname(D.store)}の位置を登録。次回から自動選択`); geoPending = null; }
   save(); renderStores(); renderQuick();
 });
+// 設定画面で店の並び順を入れ替える（≡ を押さえて上下に動かす）
+{
+  let sd = null;
+  const clr = () => document.querySelectorAll('#geoList .drop').forEach(x => x.classList.remove('drop'));
+  $('#geoList').addEventListener('pointerdown', e => {
+    const h = e.target.closest('[data-sdrag]'); if (!h) return;
+    e.preventDefault(); const row = h.closest('[data-sid]'); sd = {id: row.dataset.sid, row, target: null}; row.classList.add('dragging'); h.setPointerCapture?.(e.pointerId);
+  });
+  $('#geoList').addEventListener('pointermove', e => {
+    if (!sd) return; e.preventDefault();
+    if (e.clientY < 80) scrollBy(0, -12); else if (e.clientY > innerHeight - 110) scrollBy(0, 12);
+    const t = document.elementFromPoint(e.clientX, e.clientY)?.closest('#geoList [data-sid]');
+    clr(); sd.target = t && t !== sd.row ? t : null; if (sd.target) sd.target.classList.add('drop');
+  });
+  const end = () => {
+    if (!sd) return; const t = sd.target; sd.row.classList.remove('dragging'); clr();
+    if (t) { const ids = S.map(x => x.id).filter(id => id !== sd.id); ids.splice(ids.indexOf(t.dataset.sid), 0, sd.id); D.storeOrder = ids; orderStores(); save(); renderAll(); }
+    sd = null;
+  };
+  $('#geoList').addEventListener('pointerup', end); $('#geoList').addEventListener('pointercancel', end);
+}
 $('#geoList').addEventListener('click', e => { const b = e.target.closest('[data-ungeo]'); if (b) { delete D.geo[b.dataset.ungeo]; save(); renderStores(); } });
 const dist = (a, b) => { const R = 6371e3, t = x => x * Math.PI / 180, dl = t(b.lat - a.lat), dn = t(b.lng - a.lng); const h = Math.sin(dl/2)**2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(h)); };
 function locate(manual) {
@@ -277,7 +301,7 @@ ${LIST()}`, blob, 'deep');
     if (!D.store) { flash('#scanStatus', '棚札として読み取った。「いまの店」を選んでから、もう一度読み込む'); scrollTo(0, 0); return; }
     const pm = pmap(), byJan = code && Object.values(pm).find(p => p.jan === code);
     renderScan(t, byJan?.id || (pm[t.match_id] ? t.match_id : ''));
-    flash('#scanStatus', '棚札として読み取り' + (code ? `・バーコード：${code}` : '') + secs());
+    flash('#scanStatus', '棚札として読み取り' + (code ? '・バーコード読取済み' : '') + secs());
   } catch (err) { flash('#scanStatus', '読み取れなかった：' + err.message); }
 }
 
@@ -451,7 +475,7 @@ function renderHv() {
   const pm = pmap(), r = H.result, j = r?.j || {}, pid = r ? r.pid : H.janPid;
   const prev = pid ? latest()[pid + '|' + D.store] : null, p = pid ? pm[pid] : null;
   const price = j.price ?? null, diffP = prev && prev.price != null && price != null ? price - prev.price : null;
-  let h = `<div class="tag ${j.price_type === '特売' ? 'sale' : ''}"><div class="nm">${esc(p ? p.n : (j.name || j.tag_name || (H.jan ? 'JAN ' + H.jan + '（未登録）' : '')))}</div>`;
+  let h = `<div class="tag ${j.price_type === '特売' ? 'sale' : ''}"><div class="nm">${esc(p ? p.n : (j.name || j.tag_name || (H.jan ? 'バーコードを読み取った商品（未登録）' : '')))}</div>`;
   h += price != null ? `<div class="pr">${yen(price)}<small>円（税込）</small></div>` : `<div class="pr"><small>${r ? '価格を読めず。下で入力' : '棚札を映すと価格を読み取り'}</small></div>`;
   h += `<div class="ft"><span>${prev && prev.price != null ? `前回 ${yen(prev.price)}円（${prev.fy}年度${prev.carried ? '・前年流用' : ''}）` : pid ? 'この店の記録なし' : ''}${diffP ? ` <b style="color:${diffP < 0 ? '#1d6b3a' : '#d7141a'}">${diffP > 0 ? '+' : ''}${yen(diffP)}円</b>` : ''}</span><span>${r?.how ? '特定：' + esc(r.how) : ''}</span></div></div>`;
   if (r && !r.pid) {
@@ -626,26 +650,94 @@ $('#quickList').addEventListener('click', e => {
 });
 
 // ---------- 一覧
+function listOrder() {
+  const ps = allProducts(), L = latest(), q = $('#q2').value.trim(), cat = $('#cat').value, mode = D.listSort || 'manual';
+  const idx = new Map((D.order || []).map((id, i) => [id, i]));
+  const minUnit = p => { let m = null; for (const s of S) { const r = L[p.id + '|' + s.id]; if (r && r.price != null) { const u = r.price / (r.qty || 1); if (m == null || u < m) m = u; } } return m; };
+  const lastDate = p => { let d = ''; for (const s of S) { const r = L[p.id + '|' + s.id]; if (r) { const v = r.date || String(r.fy); if (v > d) d = v; } } return d; };
+  const cmp = {
+    manual: (a, b) => (idx.has(a.id) ? idx.get(a.id) : 1e9) - (idx.has(b.id) ? idx.get(b.id) : 1e9) || a.n.localeCompare(b.n, 'ja'),
+    name: (a, b) => a.n.localeCompare(b.n, 'ja'),
+    unit: (a, b) => (minUnit(a) ?? 1e12) - (minUnit(b) ?? 1e12),
+    recent: (a, b) => lastDate(b).localeCompare(lastDate(a)),
+  }[mode];
+  const list = ps.filter(p => (!cat || p.c === cat) && (!q || p.n.includes(q))).sort(cmp);
+  const allCats = [...new Set(ps.map(p => p.c))];
+  const co = new Map((D.catOrder || []).map((c, i) => [c, i]));
+  const cats = allCats.sort((a, b) => (co.has(a) ? co.get(a) : 1e9) - (co.has(b) ? co.get(b) : 1e9) || a.localeCompare(b, 'ja'));
+  return {list, cats, mode, L};
+}
 function renderList() {
-  const cats = [...new Set(allProducts().map(p => p.c))].sort(), cur = $('#cat').value;
+  const {list, cats, mode, L} = listOrder(), cur = $('#cat').value, group = D.listGroup !== false;
   $('#cat').innerHTML = '<option value="">すべて</option>' + cats.map(c => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('');
-  const L = latest(), q = $('#q2').value.trim(), cat = $('#cat').value;
+  $('#sortSel').value = mode; $('#groupChk').checked = group;
+  const drag = mode === 'manual';
   const used = S.filter(s => Object.keys(L).some(k => k.endsWith('|' + s.id)));
-  let h = `<thead><tr><th>商品</th>${used.map(s => `<th class="num">${esc(s.n)}</th>`).join('')}</tr></thead><tbody>`;
-  for (const p of allProducts().filter(p => (!cat || p.c === cat) && (!q || p.n.includes(q)))) {
+  const ncol = used.length + 1 + (drag ? 1 : 0);
+  let h = `<thead><tr>${drag ? '<th></th>' : ''}<th>商品</th>${used.map(s => `<th class="num">${esc(s.n)}</th>`).join('')}</tr></thead><tbody>`;
+  const row = p => {
     const cells = used.map(s => L[p.id + '|' + s.id]);
     const ups = cells.map(r => r && r.price != null ? r.price / (r.qty || 1) : null).filter(v => v != null);
     const min = ups.length > 1 ? Math.min(...ups) : null;
-    h += `<tr><td><a href="#" data-p="${esc(p.id)}">${esc(p.n)}</a><div class="muted">${esc(p.u)}</div></td>` + cells.map(r => {
+    return `<tr data-row="p" data-id="${esc(p.id)}" data-cat="${esc(p.c)}">${drag ? `<td class="hd" data-drag="p" aria-label="並べ替え">≡</td>` : ''}<td class="pn"><a href="#" data-p="${esc(p.id)}">${esc(p.n)}</a><div class="muted">${esc(p.u)}</div></td>` + cells.map(r => {
       if (!r) return '<td></td>'; if (r.price == null) return `<td class="num muted">${esc(r.avail)}</td>`;
       const u = r.price / (r.qty || 1);
       return `<td class="num ${u === min ? 'best' : ''} ${r.carried ? 'carried' : ''}">${yen(r.price)}${r.type === '特売' ? ' <span class="pill sale">特</span>' : ''}${r.qty && r.qty !== 1 ? `<div class="muted">@${yen(Math.round(u * 10) / 10)}</div>` : ''}</td>`;
     }).join('') + '</tr>';
-  }
+  };
+  if (group) {
+    for (const c of cats) {
+      const ps = list.filter(p => p.c === c); if (!ps.length && !drag) continue;
+      h += `<tr class="cath" data-row="c" data-cat="${esc(c)}"><th colspan="${ncol}">${drag ? '<span class="hd" data-drag="c" aria-label="カテゴリの並べ替え">≡</span> ' : ''}${esc(c)} <span class="muted">${ps.length}品</span></th></tr>` + ps.map(row).join('');
+    }
+  } else h += list.map(row).join('');
   $('#grid').innerHTML = h + '</tbody>';
+  $('#dragHelp').hidden = !drag;
 }
 $('#cat').addEventListener('change', renderList); $('#q2').addEventListener('input', renderList);
+$('#sortSel').onchange = e => { D.listSort = e.target.value; save(); renderList(); };
+$('#groupChk').onchange = e => { D.listGroup = e.target.checked; save(); renderList(); };
 $('#grid').addEventListener('click', e => { const a = e.target.closest('[data-p]'); if (a) { e.preventDefault(); openProduct(a.dataset.p); } });
+
+// ドラッグで並べ替え（≡ をつかんで上下に動かす。別カテゴリの位置に落とすとカテゴリも移る）
+{
+  let dg = null;
+  const clearMarks = () => document.querySelectorAll('#grid .drop').forEach(x => x.classList.remove('drop'));
+  $('#grid').addEventListener('pointerdown', e => {
+    const hd = e.target.closest('[data-drag]'); if (!hd) return;
+    e.preventDefault(); const tr = hd.closest('tr');
+    dg = {type: hd.dataset.drag, id: tr.dataset.id, cat: tr.dataset.cat, tr, target: null};
+    tr.classList.add('dragging'); hd.setPointerCapture?.(e.pointerId);
+  });
+  $('#grid').addEventListener('pointermove', e => {
+    if (!dg) return; e.preventDefault();
+    if (e.clientY < 80) scrollBy(0, -12); else if (e.clientY > innerHeight - 110) scrollBy(0, 12);
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('#grid tr[data-row]');
+    clearMarks(); dg.target = el && el !== dg.tr ? el : null; if (dg.target) dg.target.classList.add('drop');
+  });
+  const end = () => {
+    if (!dg) return; const t = dg.target; dg.tr.classList.remove('dragging'); clearMarks();
+    if (t) {
+      if (dg.type === 'p') {
+        const {list} = listOrder();
+        const ix = new Map((D.order || []).map((id, i) => [id, i]));
+        const full = allProducts().sort((a, b) => (ix.has(a.id) ? ix.get(a.id) : 1e9) - (ix.has(b.id) ? ix.get(b.id) : 1e9) || a.n.localeCompare(b.n, 'ja')).map(p => p.id).filter(id => id !== dg.id);
+        // 目標の位置：商品行ならその前、カテゴリ見出しならそのカテゴリの先頭
+        let before = t.dataset.row === 'p' ? t.dataset.id : (list.find(p => p.c === t.dataset.cat && p.id !== dg.id) || {}).id;
+        const at = before ? full.indexOf(before) : full.length;
+        full.splice(at < 0 ? full.length : at, 0, dg.id); D.order = full;
+        const newCat = t.dataset.cat;
+        if (newCat && newCat !== dg.cat) { D.prodx[dg.id] = {...(D.prodx[dg.id] || {}), c: newCat}; flash('#listStatus', `「${pmap()[dg.id].n}」をカテゴリ「${newCat}」に移した`); }
+      } else if (dg.type === 'c') {
+        const {cats} = listOrder(), arr = cats.filter(c => c !== dg.cat);
+        const at = arr.indexOf(t.dataset.cat); arr.splice(at < 0 ? arr.length : at, 0, dg.cat); D.catOrder = arr;
+      }
+      save(); renderList();
+    }
+    dg = null;
+  };
+  $('#grid').addEventListener('pointerup', end); $('#grid').addEventListener('pointercancel', end);
+}
 
 // ---------- 特売
 $('#flyer').addEventListener('change', async e => {
@@ -682,8 +774,25 @@ function openProduct(id) {
   const p = pmap()[id]; if (!p) return;
   const recs = allRecs().filter(r => r.pid === id).sort((a, b) => b.fy - a.fy || (b.date || '').localeCompare(a.date || ''));
   $('#dlgTitle').textContent = p.n;
-  $('#dlgBody').innerHTML = `<p class="muted">${esc(p.c)}・比較単位 ${esc(p.u)}${p.jan ? '・JAN ' + esc(p.jan) : '・JAN未登録（撮影時に自動登録）'}</p><div class="row">${links(p)}</div>
+  const L = latest(), cats = [...new Set(allProducts().map(x => x.c))], units = ['100g', '100ml', '1個', '1枚', '1本', '1袋', '1ロール', '1m', '1L', '1kg', '10個'];
+  const st = S.filter(x => L[id + '|' + x.id]);
+  $('#dlgBody').innerHTML = `<p class="muted">${esc(p.c)}・比較単位 ${esc(p.u)}</p><div class="row">${links(p)}</div>
+  <details class="card" style="margin-top:10px"><summary><b>商品の設定を変更</b></summary>
+    <div class="row"><div><label for="pe_n">商品名</label><input id="pe_n" value="${esc(p.n)}"></div><div><label for="pe_c">カテゴリ</label><input id="pe_c" list="dl_c" value="${esc(p.c)}"></div></div>
+    <div class="row"><div><label for="pe_u">比較単位</label><input id="pe_u" list="dl_u" value="${esc(p.u)}"></div><div></div></div>
+    <datalist id="dl_c">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist><datalist id="dl_u">${units.map(u => `<option value="${u}">`).join('')}</datalist>
+    ${st.length ? `<p class="muted" style="margin:10px 0 2px">店ごとの比較単位数量（例：比較単位100gで内容量500gなら5）。単価＝価格÷数量</p>` + st.map(x => `<div class="row"><span style="flex:1 1 40%">${esc(x.n)}</span><input data-q="${esc(x.id)}" inputmode="decimal" style="flex:0 1 120px" value="${esc(L[id + '|' + x.id].qty ?? 1)}"></div>`).join('') : ''}
+    <div class="row" style="margin-top:10px"><button class="primary" id="pe_save">変更を保存</button></div>
+  </details>
   <h2>価格履歴</h2><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">価格</th><th>区分</th><th>情報源</th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}${r.item ? '<div class="muted">' + esc(r.item) + '</div>' : ''}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#pe_save').onclick = () => {
+    const x = {...(D.prodx[id] || {})};
+    for (const [k, f] of [['n', 'pe_n'], ['c', 'pe_c'], ['u', 'pe_u']]) { const v = $('#' + f).value.trim(); if (v) x[k] = v; }
+    if (!x.n) { x.n = p.n; } D.prodx[id] = x;
+    D.qty = D.qty || {};
+    $('#dlgBody').querySelectorAll('[data-q]').forEach(e => { const v = Number(e.value); if (v > 0) D.qty[id + '|' + e.dataset.q] = v; });
+    save(); renderAll(); $('#dlg').close();
+  };
   $('#dlg').showModal();
 }
 $('#dlgClose').onclick = () => $('#dlg').close();
