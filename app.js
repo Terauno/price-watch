@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b7';
+const APP_VER = 'Rev.0.1b8';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -18,20 +18,40 @@ const LS = 'pw_v1';
 const blank = () => ({obs: [], flyer: [], prodx: {}, geo: {}, alias: {}, autoConfirm: false, store: null, key: '', model: '', seed: null});
 let D;
 try { D = Object.assign(blank(), JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) { D = blank(); }
-const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { flash('#scanStatus', '保存領域がいっぱい。設定からバックアップを書き出して整理を'); } };
-let S = [], P = [], R = [];
+for (const k of ['storeAdd']) D[k] = D[k] || [];
+for (const k of ['storex', 'recx', 'merge']) D[k] = D[k] || {};
+let SAVE_NG = false;
+const save = () => {
+  try { localStorage.setItem(LS, JSON.stringify(D)); if (SAVE_NG) { SAVE_NG = false; renderNag(); } }
+  catch (e) { SAVE_NG = true; renderNag(); }
+};
+// ブラウザに「このサイトのデータを自動で消さない」よう依頼（対応端末のみ）
+navigator.storage?.persist?.().then(ok => { D.persisted = !!ok; }).catch(() => {});
+let S = [], SALL = [], P = [], R = [];
 function orderStores() { const o = new Map((D.storeOrder || []).map((id, i) => [id, i])); S.sort((a, b) => (o.has(a.id) ? o.get(a.id) : 1e9) - (o.has(b.id) ? o.get(b.id) : 1e9)); }
-function loadSeed(d) { S = d.stores.slice(); P = d.products; R = d.records; orderStores(); }
+// 店の一覧：初期データの店＋追加した店。名前の変更・非表示を反映（S は表示中の店だけ）
+function buildStores() {
+  SALL = [...SEED_S, ...D.storeAdd].map(s => ({...s, ...(D.storex[s.id]?.n ? {n: D.storex[s.id].n} : {})}));
+  S = SALL.filter(s => !D.storex[s.id]?.hidden); orderStores();
+}
+let SEED_S = [];
+function loadSeed(d) { SEED_S = d.stores.slice(); P = d.products; R = d.records; buildStores(); }
 
 function flash(sel, msg) { const el = $(sel); el.textContent = msg; el.classList.toggle('on', !!msg); }
-const pmap = () => { const m = {}; for (const p of P) m[p.id] = {...p}; for (const k in D.prodx) { const x = D.prodx[k]; if (m[k]) { for (const f of ['n', 'c', 'u', 'jan']) if (x[f]) m[k][f] = x[f]; } else m[k] = {id: k, n: x.n, c: x.c || '未分類', u: x.u || '1個', jan: x.jan}; } return m; };
-const allProducts = () => Object.values(pmap());
-const sname = id => (S.find(s => s.id === id) || {}).n || '';
+const pmap = () => { const m = {}; for (const p of P) m[p.id] = {...p}; for (const k in D.prodx) { const x = D.prodx[k]; if (m[k]) { for (const f of ['n', 'c', 'u', 'jan']) if (x[f]) m[k][f] = x[f]; m[k].hidden = !!x.hidden; } else if (!x.deleted) m[k] = {id: k, n: x.n, c: x.c || '未分類', u: x.u || '1個', jan: x.jan, hidden: !!x.hidden}; } return m; };
+// 統合先をたどる（A→B→C なら C）
+const mergedTo = id => { let k = id, n = 0; while (D.merge[k] && n++ < 20) k = D.merge[k]; return k; };
+// 選択欄・一覧に出す商品（非表示・統合済みは除く）
+const allProducts = () => Object.values(pmap()).filter(p => !p.hidden && !D.merge[p.id]);
+const sname = id => (SALL.find(s => s.id === id) || {}).n || '';
 
 function allRecs() {
-  const a = R.map(r => ({fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行'}));
-  for (const o of D.obs) a.push({...o, carried: false, avail: o.avail || '販売'});
-  const qo = D.qty || {}; for (const r of a) { const v = qo[r.pid + '|' + r.sid]; if (v) r.qty = v; }   // 店ごとの比較単位数量の上書き
+  const a = [];
+  R.forEach((r, i) => { const k = 'r' + i, x = D.recx[k]; if (x?.del) return;
+    a.push({key: k, fy: +r[0], pid: r[1], sid: r[2], price: r[3], type: r[4], avail: r[5], qty: r[6], carried: !!r[7], note: r[8], date: '', src: 'Excel移行', ...(x || {}), edited: !!x}); });
+  for (const o of D.obs) a.push({...o, key: 'o' + o.ts, carried: false, avail: o.avail || '販売'});
+  const qo = D.qty || {};
+  for (const r of a) { r.pid = mergedTo(r.pid); const v = qo[r.pid + '|' + r.sid]; if (v && !r.qtyFixed) r.qty = v; }   // 店ごとの比較単位数量の上書き
   return a;
 }
 function latest() {
@@ -39,20 +59,62 @@ function latest() {
   for (const r of allRecs()) { const k = r.pid + '|' + r.sid, o = m[k]; if (!o || rank(r) >= rank(o)) m[k] = r; }
   return m;
 }
-function saveObs(o) { D.obs.push({...o, date: TODAY, fy: CUR_FY, avail: '販売', ts: Date.now()}); save(); renderAll(); }
+function saveObs(o) { D.obs.push({avail: '販売', ...o, date: TODAY, fy: CUR_FY, ts: Date.now()}); save(); renderAll(); }
+// 区分の選択肢（取扱なし＝その店で見当たらない・扱っていない）
+const typeOpts = t => ['通常', '特売', '取扱なし'].map(x => `<option ${x === (t === '特売' || t === '取扱なし' ? t : '通常') ? 'selected' : ''}>${x}</option>`).join('');
+
+// ---------- バックアップの催促と保存失敗の警告
+function renderNag() {
+  const el = $('#bkNag'); if (!el) return;
+  const since = D.obs.length - (D.obsAtExport || 0);
+  const days = D.lastExport ? Math.floor((Date.now() - new Date(D.lastExport).getTime()) / 864e5) : null;
+  let msg = '';
+  if (SAVE_NG) msg = '<b>保存できていない</b>（端末の保存領域がいっぱい）。今すぐ書き出して、データを守る';
+  else if (since >= 50 || (since > 0 && (days == null ? D.obs.length >= 10 : days >= 7)))
+    msg = `前回の書き出し${days == null ? '：まだ一度もない' : `から${days}日`}・新しい記録 ${since}件。ブラウザのデータ削除で消えないよう書き出す`;
+  el.innerHTML = msg ? `${msg}<div class="row" style="margin-top:6px"><button class="primary" id="nagExport">今すぐ書き出す</button></div>` : '';
+  el.classList.toggle('on', !!msg);
+  $('#nagExport')?.addEventListener('click', () => $('#exportBtn').click());
+}
 
 // ---------- 店舗とGPS
-let geoPending = null;
+let geoPending = null, geoSuggest = [];   // GPSで覚えた場所（3分で失効）／GPSが提案した店
+const geoFresh = () => geoPending && Date.now() - geoPending.t < 180000;
+function addStore(n) {
+  n = String(n || '').trim(); if (!n) return null;
+  const ex = SALL.find(s => s.n === n);
+  if (ex) { if (D.storex[ex.id]?.hidden) D.storex[ex.id].hidden = false; buildStores(); return ex.id; }
+  const id = 'U' + Date.now(); D.storeAdd.push({id, n}); buildStores(); return id;
+}
+function regGeo(sid, here) { D.geo[sid] = {lat: here.lat, lng: here.lng, r: 100}; flash('#geoStatus', `${sname(sid)}の位置を登録。次回から自動選択`); }
 
 function renderStores(nearIds = []) {
-  $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store}">${esc(s.n)}</button>`).join('');
+  $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store}">${esc(s.n)}</button>`).join('') + '<button class="chip add" id="addStoreChip">＋新しい店</button>';
   $('#flyerStore').innerHTML = '<option value="">（AIに判定させる）</option>' + S.map(s => `<option value="${esc(s.id)}">${esc(s.n)}</option>`).join('');
-  $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod" data-sid="${esc(s.id)}" style="align-items:center"><span class="hd" data-sdrag aria-label="並べ替え">≡</span><div style="flex:1">${esc(s.n)}<div class="muted">${g ? `位置：登録済み（半径${g.r}m）` : '位置：未登録'}</div></div>${g ? `<button data-ungeo="${esc(s.id)}">位置を解除</button>` : ''}</div>`; }).join('');
+  $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod" data-sid="${esc(s.id)}" style="align-items:center;flex-wrap:wrap"><span class="hd" data-sdrag aria-label="並べ替え">≡</span><div style="flex:1">${esc(s.n)}<div class="muted">${g ? `位置：登録済み（半径${g.r}m）` : '位置：未登録'}</div></div><div class="row" style="flex:0 1 auto;margin:0"><button data-sren="${esc(s.id)}">名前</button>${g ? `<button data-ungeo="${esc(s.id)}">位置を解除</button>` : ''}<button data-shide="${esc(s.id)}">非表示</button></div></div>`; }).join('');
+  const hid = SALL.filter(s => D.storex[s.id]?.hidden);
+  $('#hiddenStores').innerHTML = hid.length ? '<p class="muted" style="margin:10px 0 2px">非表示の店</p>' + hid.map(s => `<div class="prod" style="align-items:center"><div style="flex:1">${esc(s.n)}</div><button data-sshow="${esc(s.id)}">再表示</button></div>`).join('') : '';
 }
 $('#storeChips').addEventListener('click', e => {
+  if (e.target.closest('#addStoreChip')) {
+    const n = prompt('新しい店の名前（例：西友 大船店）'); const id = addStore(n); if (!id) return;
+    D.store = id; const here = geoFresh() ? geoPending : null; geoPending = null; geoSuggest = [];
+    save(); renderStores(); renderQuick();
+    if (here && confirm(`いまの場所を「${sname(id)}」の位置として登録する？（次回から自動選択）`)) { regGeo(id, here); save(); renderStores(); }
+    else if (!here && confirm(`「${sname(id)}」を追加した。いまこの店にいるなら、現在地を店の位置として登録する？`)) {
+      navigator.geolocation?.getCurrentPosition(pos => { regGeo(id, {lat: pos.coords.latitude, lng: pos.coords.longitude}); save(); renderStores(); }, () => flash('#geoStatus', '位置情報を取得できない。店は追加済み'), {enableHighAccuracy: true, timeout: 15000});
+    } else flash('#geoStatus', `「${sname(id)}」を追加して選択`);
+    return;
+  }
   const b = e.target.closest('[data-s]'); if (!b) return;
-  D.store = b.dataset.s;
-  if (geoPending) { D.geo[D.store] = {lat: geoPending.lat, lng: geoPending.lng, r: 100}; flash('#geoStatus', `${sname(D.store)}の位置を登録。次回から自動選択`); geoPending = null; }
+  const sid = b.dataset.s; D.store = sid;
+  if (geoSuggest.length && !geoSuggest.includes(sid)) {
+    // GPSの提案と違う店を選んだ：提案と覚えた場所は捨てる（位置は登録しない）
+    geoPending = null; geoSuggest = []; flash('#geoStatus', `GPSの提案を取り消し、${sname(sid)}を選択`);
+  } else if (geoFresh()) {
+    const here = geoPending; geoPending = null;
+    if (confirm(`いまの場所を「${sname(sid)}」の位置として登録する？（次回から自動選択）`)) regGeo(sid, here); else flash('#geoStatus', '位置は登録しなかった');
+  } else { geoPending = null; geoSuggest = []; flash('#geoStatus', ''); }
   save(); renderStores(); renderQuick();
 });
 // 設定画面で店の並び順を入れ替える（≡ を押さえて上下に動かす）
@@ -76,7 +138,14 @@ $('#storeChips').addEventListener('click', e => {
   };
   $('#geoList').addEventListener('pointerup', end); $('#geoList').addEventListener('pointercancel', end);
 }
-$('#geoList').addEventListener('click', e => { const b = e.target.closest('[data-ungeo]'); if (b) { delete D.geo[b.dataset.ungeo]; save(); renderStores(); } });
+$('#geoList').addEventListener('click', e => {
+  const u = e.target.closest('[data-ungeo]'); if (u) { delete D.geo[u.dataset.ungeo]; save(); renderStores(); return; }
+  const r = e.target.closest('[data-sren]'); if (r) { const id = r.dataset.sren, n = prompt('店の名前', sname(id)); if (n && n.trim()) { D.storex[id] = {...(D.storex[id] || {}), n: n.trim()}; buildStores(); save(); renderAll(); } return; }
+  const h = e.target.closest('[data-shide]'); if (h) { const id = h.dataset.shide; if (!confirm(`「${sname(id)}」を非表示にする？（記録は残る。下の一覧から再表示できる）`)) return;
+    D.storex[id] = {...(D.storex[id] || {}), hidden: true}; if (D.store === id) D.store = null; buildStores(); save(); renderAll(); }
+});
+$('#hiddenStores').addEventListener('click', e => { const b = e.target.closest('[data-sshow]'); if (b) { D.storex[b.dataset.sshow].hidden = false; buildStores(); save(); renderAll(); } });
+$('#newStoreBtn').onclick = () => { const id = addStore($('#newStoreName').value); if (!id) return; $('#newStoreName').value = ''; save(); renderAll(); };
 const dist = (a, b) => { const R = 6371e3, t = x => x * Math.PI / 180, dl = t(b.lat - a.lat), dn = t(b.lng - a.lng); const h = Math.sin(dl/2)**2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(h)); };
 function locate(manual) {
   if (!navigator.geolocation) { if (manual) flash('#geoStatus', 'この端末では位置情報が使えない'); return; }
@@ -84,9 +153,10 @@ function locate(manual) {
   navigator.geolocation.getCurrentPosition(pos => {
     const here = {lat: pos.coords.latitude, lng: pos.coords.longitude}, acc = Math.round(pos.coords.accuracy);
     const near = S.filter(s => D.geo[s.id]).map(s => ({s, d: dist(here, D.geo[s.id])})).filter(x => x.d <= D.geo[x.s.id].r + Math.min(acc, 150)).sort((a, b) => a.d - b.d);
-    if (near.length === 1) { D.store = near[0].s.id; save(); renderStores([D.store]); renderQuick(); flash('#geoStatus', `${near[0].s.n}と判定（約${Math.round(near[0].d)}m、精度±${acc}m）`); }
-    else if (near.length > 1) { renderStores(near.map(x => x.s.id)); flash('#geoStatus', `近くに${near.length}店舗（緑枠）。どちらか選択`); }
-    else { geoPending = here; renderStores(); flash('#geoStatus', `登録済みの店が近くにない（精度±${acc}m）。いまいる店を選ぶと、この場所を登録`); }
+    geoPending = null; geoSuggest = near.map(x => x.s.id);
+    if (near.length === 1) { D.store = near[0].s.id; save(); renderStores([D.store]); renderQuick(); flash('#geoStatus', `${near[0].s.n}と判定（約${Math.round(near[0].d)}m、精度±${acc}m）。違う店なら選び直す`); }
+    else if (near.length > 1) { renderStores(geoSuggest); flash('#geoStatus', `近くに${near.length}店舗（緑枠）。どちらか選択`); }
+    else { geoPending = {...here, t: Date.now()}; renderStores(); flash('#geoStatus', `登録済みの店が近くにない（精度±${acc}m）。いまいる店を選ぶか「＋新しい店」で追加すると、この場所を登録できる（3分以内）`); }
   }, err => flash('#geoStatus', '位置情報を取得できない：' + (err.code === 1 ? '許可が必要（ブラウザの設定で位置情報を許可）' : err.message)), {enableHighAccuracy: true, timeout: 15000, maximumAge: 30000});
 }
 $('#geoBtn').onclick = () => locate(true);
@@ -326,18 +396,18 @@ function renderScan(j, pid, src = '店頭撮影') {
   <label for="sp">商品</label><select id="sp">${opts}</select>
   <div id="spNewWrap" ${pid ? 'hidden' : ''}><label for="spName">新規商品の名前</label><input id="spName" value="${src === '手入力' ? '' : esc(j.name || '')}" placeholder="例：明治おいしい牛乳 1000ml"></div>
   <div class="row"><div><label for="spPrice">価格（円）</label><input id="spPrice" inputmode="decimal" value="${esc(j.price ?? '')}"></div>
-  <div><label for="spType">区分</label><select id="spType"><option ${j.price_type !== '特売' ? 'selected' : ''}>通常</option><option ${j.price_type === '特売' ? 'selected' : ''}>特売</option></select></div>
+  <div><label for="spType">区分</label><select id="spType">${typeOpts(j.price_type)}</select></div>
   <div><label for="spQty">比較単位数量</label><input id="spQty" inputmode="decimal" value="${esc(autoQty(pm[pid]?.u, j) ?? prev?.qty ?? 1)}"></div></div>
   <div class="row" style="margin-top:12px"><button class="primary" id="spSave">この内容で記録</button></div>`;
   $('#sp').onchange = () => { $('#spNewWrap').hidden = !!$('#sp').value; };
   $('#spSave').onclick = () => {
-    const price = Number($('#spPrice').value);
-    if (!price) { flash('#scanStatus', '価格を入力'); return; }
+    const na = $('#spType').value === '取扱なし', price = na ? null : Number($('#spPrice').value);
+    if (!na && !price) { flash('#scanStatus', '価格を入力（見当たらない商品は区分を「取扱なし」に）'); return; }
     let id = $('#sp').value;
     if (!id) { const nm = $('#spName').value.trim(); if (!nm) { flash('#scanStatus', '商品を選ぶか、新規商品の名前を入力'); return; } id = 'N' + Date.now(); D.prodx[id] = {n: nm, c: '未分類', u: j.qty_unit || '1個', jan: j.jan || ''}; }
     else if (j.jan && !pm[id].jan) D.prodx[id] = {...(D.prodx[id] || {}), jan: j.jan};
     { const q = Number($('#spQty').value), pv = latest()[id + '|' + D.store]; if (q && q !== (pv?.qty ?? 1)) { D.qty = D.qty || {}; D.qty[id + '|' + D.store] = q; } }
-    saveObs({pid: id, sid: D.store, price, type: $('#spType').value, qty: Number($('#spQty').value) || null, src, item: src === '手入力' ? '' : (j.name || ''), note: j.period ? '期間 ' + j.period : ''});
+    saveObs({pid: id, sid: D.store, price, type: na ? '' : $('#spType').value, avail: na ? '取扱なし' : '販売', qty: Number($('#spQty').value) || null, src, item: src === '手入力' ? '' : (j.name || ''), note: j.period ? '期間 ' + j.period : ''});
     $('#scanResult').innerHTML = '<p class="pill ok" style="font-size:15px;padding:6px 12px">記録した</p>';
   };
 }
@@ -387,7 +457,26 @@ const setMsg = t => { $('#hvMsg').textContent = t; };
 function chips() {
   $('#cB').classList.toggle('lit', !!H.jan); $('#cT').classList.toggle('lit', H.tag); $('#cP').classList.toggle('lit', H.prod);
 }
+// 確認中はカメラを止める（電池と発熱の節約・誤取り込み防止）。確定・やり直しで再開
+function camOff() {
+  if (!H.stream) return;
+  clearInterval(H.timer); H.timer = null;
+  H.stream.getTracks().forEach(t => t.stop()); H.stream = null; $('#hvVideo').srcObject = null;
+  $('#hover').classList.add('confirm');
+}
+async function startCam() {
+  H.stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
+  const v = $('#hvVideo'); v.srcObject = H.stream; await v.play();
+  $('#hover').classList.remove('confirm');
+  H.lastThumb = null; H.stableSince = 0; H.sceneSince = 0;
+  clearInterval(H.timer); H.timer = setInterval(tick, 350);
+}
+function camOn() {
+  if (H.stream || !$('#hover').classList.contains('on')) return;
+  startCam().catch(e => setMsg('カメラを再開できない：' + e.message));
+}
 function resetSession(reason) {
+  camOn();
   H.sid++; H.calls = 0; H.frames = []; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
   clearTimeout(H.autoT); H.autoT = null;
   $('#hvSheet').innerHTML = ''; chips();
@@ -504,7 +593,7 @@ function renderHv() {
       <select id="hvSel" style="margin-top:6px"><option value="">（一覧から選ぶ／新規商品）</option>${allProducts().map(x => `<option value="${esc(x.id)}">${esc(x.n)}</option>`).join('')}</select>
       <input id="hvName" style="margin-top:6px" placeholder="新規商品の名前" value="${esc(j.name || j.tag_name || '')}">`;
   }
-  if (r) h += `<div class="row" style="margin-top:8px"><div><label for="hvPrice">価格（円）</label><input id="hvPrice" inputmode="decimal" value="${esc(price ?? '')}"></div><div><label for="hvType">区分</label><select id="hvType"><option ${j.price_type !== '特売' ? 'selected' : ''}>通常</option><option ${j.price_type === '特売' ? 'selected' : ''}>特売</option></select></div></div>`;
+  if (r) h += `<div class="row" style="margin-top:8px"><div><label for="hvPrice">価格（円）</label><input id="hvPrice" inputmode="decimal" value="${esc(price ?? '')}"></div><div><label for="hvType">区分</label><select id="hvType">${typeOpts(j.price_type)}</select></div></div>`;
   if (r) { const q = autoQty(p?.u, j) ?? prev?.qty ?? 1;
     h += `<div class="row"><div><label for="hvQty">数量（比較単位 ${esc(p?.u || '1個')} あたり）</label><input id="hvQty" inputmode="decimal" value="${esc(q)}"></div><div style="align-self:flex-end">${p ? '<button id="hvUnit">比較単位を変更</button>' : ''}</div></div>`; }
   // 確定ボタンは操作する手の親指側に寄せる（左手：左から 記録→同額→やり直す／右手：その逆）
@@ -512,6 +601,7 @@ function renderHv() {
   if (D.hand === 'right') bts.reverse();
   h += `<div class="row" style="margin-top:10px">${bts.join('')}</div><div id="hvAutoMsg" class="muted"></div>`;
   $('#hvSheet').innerHTML = h;
+  if (r) camOff();
   $('#hvSheet').querySelectorAll('[data-cand]').forEach(b => b.onclick = () => { H.result.pid = b.dataset.cand; H.result.how = '選択'; renderHv(); });
   $('#hvSel')?.addEventListener('change', e => { if (e.target.value) { H.result.pid = e.target.value; H.result.how = '選択'; renderHv(); } });
   $('#hvSame')?.addEventListener('click', () => commit(true));
@@ -541,14 +631,15 @@ function commit(same) {
   if (H.jan && !(pm[pid] || {}).jan) D.prodx[pid] = {...(D.prodx[pid] || {}), jan: H.jan};
   if (r?.j.tag_name) { D.alias[D.store] = D.alias[D.store] || {}; D.alias[D.store][normTag(r.j.tag_name)] = pid; }
   const prev = latest()[pid + '|' + D.store];
-  const price = same ? prev.price : Number($('#hvPrice')?.value);
-  if (!price) { setMsg('価格を入力'); return; }
+  const na = !same && $('#hvType')?.value === '取扱なし';
+  const price = na ? null : same ? prev.price : Number($('#hvPrice')?.value);
+  if (!na && !price) { setMsg('価格を入力（見当たらない商品は区分を「取扱なし」に）'); return; }
   const qty = Number($('#hvQty')?.value) || prev?.qty || 1;
   if (qty !== (prev?.qty ?? 1)) { D.qty = D.qty || {}; D.qty[pid + '|' + D.store] = qty; }
-  saveObs({pid, sid: D.store, price, type: same ? '通常' : $('#hvType').value, qty, src: same ? '同額確認' : 'かざし読取', item: r?.j.name || r?.j.tag_name || '', note: r?.j.period ? '期間 ' + r.j.period : ''});
+  saveObs({pid, sid: D.store, price, type: na ? '' : same ? '通常' : $('#hvType').value, avail: na ? '取扱なし' : '販売', qty, src: same ? '同額確認' : 'かざし読取', item: r?.j.name || r?.j.tag_name || '', note: r?.j.period ? '期間 ' + r.j.period : ''});
   H.doneThumb = H.lastThumb; H.doneJan = H.jan;
   navigator.vibrate?.([30, 60, 30]);
-  resetSession(`記録した：${(pmap()[pid] || {}).n || ''} ${yen(price)}円。次の商品へ`);
+  resetSession(`記録した：${(pmap()[pid] || {}).n || ''} ${na ? '取扱なし' : yen(price) + '円'}。次の商品へ`);
 }
 $('#hoverBtn').onclick = async () => {
   if (!D.store) { flash('#scanStatus', '先に「いまの店」を選択'); scrollTo(0, 0); return; }
@@ -556,18 +647,16 @@ $('#hoverBtn').onclick = async () => {
   $('#hvAim').classList.remove('rc'); applyHand(); $('#hover').classList.add('on'); $('#hvStore').textContent = sname(D.store); $('#hvAuto').checked = !!D.autoConfirm;
   setMsg('カメラを起動中…');
   try {
-    H.stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
-    const v = $('#hvVideo'); v.srcObject = H.stream; await v.play();
     H.bd = null; H.zx = null;
     try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('ean_13')) H.bd = new BarcodeDetector({formats: ['ean_13', 'ean_8']}); } catch (e) {}
     if (!H.bd && window.ZXing) { const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8]); H.zx = new ZXing.MultiFormatReader(); H.zx.setHints(hints); }
-    resetSession(''); H.timer = setInterval(tick, 350);
+    await startCam(); resetSession('');
   } catch (e) { closeHover(); flash('#scanStatus', 'カメラを起動できない：' + (e.name === 'NotAllowedError' ? 'カメラの使用が許可されていない（ブラウザのサイト設定で許可）' : e.message)); }
 };
 function closeHover() {
   clearInterval(H.timer); H.timer = null; clearTimeout(H.autoT);
   H.stream?.getTracks().forEach(t => t.stop()); H.stream = null; $('#hvVideo').srcObject = null;
-  H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on'); renderAll();
+  H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on', 'confirm'); renderAll();
 }
 $('#hvClose').onclick = closeHover;
 // ボタンを長押しすると、好きな位置にドラッグで動かせる（離した位置を保存）
@@ -853,7 +942,12 @@ function openProduct(id) {
     ${st.length ? `<p class="muted" style="margin:10px 0 2px">店ごとの比較単位数量（例：比較単位100gで内容量500gなら5）。単価＝価格÷数量</p>` + st.map(x => `<div class="row"><span style="flex:1 1 40%">${esc(x.n)}</span><input data-q="${esc(x.id)}" inputmode="decimal" style="flex:0 1 120px" value="${esc(L[id + '|' + x.id].qty ?? 1)}"></div>`).join('') : ''}
     <div class="row" style="margin-top:10px"><button class="primary" id="pe_save">変更を保存</button></div>
   </details>
-  <h2>価格履歴</h2><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">価格</th><th>区分</th><th>情報源</th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}${r.item ? '<div class="muted">' + esc(r.item) + '</div>' : ''}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  <details class="card" style="margin-top:10px"><summary><b>非表示・統合・削除</b></summary>
+    <p class="muted">重複した商品は「統合」で1つにまとめる（記録はすべて統合先に移る。設定画面から元に戻せる）。</p>
+    <div class="row"><select id="pe_mt"><option value="">（統合先を選ぶ）</option>${allProducts().filter(x => x.id !== id).sort((a, b) => (b.c === p.c) - (a.c === p.c) || a.n.localeCompare(b.n, 'ja')).map(x => `<option value="${esc(x.id)}">${x.c === p.c ? '' : '［' + esc(x.c) + '］'}${esc(x.n)}</option>`).join('')}</select><button id="pe_merge" style="flex:0 1 90px">統合</button></div>
+    <div class="row" style="margin-top:8px"><button id="pe_hide">この商品を非表示</button>${/^N/.test(id) && !recs.length ? '<button id="pe_del">削除（記録なし）</button>' : ''}</div>
+  </details>
+  <h2>価格履歴</h2><p class="muted" style="margin:0 0 4px">行の「修正」で価格・区分を直す、または削除。</p><div id="recEdit"></div><div class="scroll"><table><thead><tr><th>年度</th><th>店舗</th><th class="num">価格</th><th>区分</th><th>情報源</th><th></th></tr></thead><tbody>${recs.map(r => `<tr class="${r.carried ? 'carried' : ''}"><td>${r.fy}${r.date ? '<div class="muted">' + esc(r.date) + '</div>' : ''}</td><td>${esc(sname(r.sid))}${r.item ? '<div class="muted">' + esc(r.item) + '</div>' : ''}</td><td class="num">${r.price != null ? yen(r.price) : esc(r.avail)}</td><td>${r.type === '特売' ? '<span class="pill sale">特売</span>' : esc(r.type)}</td><td class="muted">${r.carried ? '前年流用' : esc(r.src)}${r.edited ? '（修正済）' : ''}${r.note ? '<div>' + esc(r.note) + '</div>' : ''}</td><td><button data-ek="${esc(r.key)}" style="min-height:34px;font-size:13px;padding:4px 8px">修正</button></td></tr>`).join('')}</tbody></table></div>`;
   $('#pe_save').onclick = () => {
     const x = {...(D.prodx[id] || {})};
     for (const [k, f] of [['n', 'pe_n'], ['c', 'pe_c'], ['u', 'pe_u']]) { const v = $('#' + f).value.trim(); if (v) x[k] = v; }
@@ -862,8 +956,56 @@ function openProduct(id) {
     $('#dlgBody').querySelectorAll('[data-q]').forEach(e => { const v = Number(e.value); if (v > 0) D.qty[id + '|' + e.dataset.q] = v; });
     save(); renderAll(); $('#dlg').close(); if ($('#hover').classList.contains('on') && (H.result || H.janPid)) renderHv();
   };
+  const after = () => { save(); renderAll(); if ($('#hover').classList.contains('on') && (H.result || H.janPid)) renderHv(); };
+  $('#pe_merge').onclick = () => {
+    const to = $('#pe_mt').value; if (!to) return; const pm = pmap();
+    if (!confirm(`「${p.n}」を「${pm[to].n}」に統合する？（記録はすべて統合先に移る）`)) return;
+    D.merge[id] = to;
+    if (p.jan && !pm[to].jan) D.prodx[to] = {...(D.prodx[to] || {}), jan: p.jan};
+    for (const sid in D.alias) for (const t in D.alias[sid]) if (D.alias[sid][t] === id) D.alias[sid][t] = to;
+    const qo = D.qty || {}; for (const k of Object.keys(qo)) if (k.startsWith(id + '|')) { const nk = to + k.slice(id.length); if (!(nk in qo)) qo[nk] = qo[k]; }
+    $('#dlg').close(); after(); flash('#listStatus', `「${p.n}」を「${pm[to].n}」に統合した`); openProduct(to);
+  };
+  $('#pe_hide').onclick = () => { if (!confirm(`「${p.n}」を非表示にする？（記録は残る。設定画面から再表示できる）`)) return; D.prodx[id] = {...(D.prodx[id] || {}), hidden: true}; $('#dlg').close(); after(); };
+  $('#pe_del')?.addEventListener('click', () => { if (!confirm(`「${p.n}」を削除する？`)) return; delete D.prodx[id]; $('#dlg').close(); after(); });
+  $('#dlgBody').querySelectorAll('[data-ek]').forEach(b => b.onclick = () => editRec(b.dataset.ek, id));
   $('#dlg').showModal();
 }
+// 価格記録の修正・削除（Excel移行分は上書き情報として持ち、元データは変えない）
+function editRec(key, pid) {
+  const r = allRecs().find(x => x.key === key); if (!r) return;
+  const isObs = key[0] === 'o', o = isObs ? D.obs.find(x => 'o' + x.ts === key) : null;
+  const t = r.avail === '取扱なし' ? '取扱なし' : r.type;
+  $('#recEdit').innerHTML = `<div class="card recx"><b>${esc(sname(r.sid))}・${r.fy}年度${r.date ? '・' + esc(r.date) : ''}</b>
+    <div class="row"><div><label for="re_p">価格（円）</label><input id="re_p" inputmode="decimal" value="${esc(r.price ?? '')}"></div><div><label for="re_t">区分</label><select id="re_t">${typeOpts(t)}</select></div></div>
+    ${isObs ? `<div class="row"><div><label for="re_d">日付</label><input id="re_d" type="date" value="${esc(r.date)}"></div><div><label for="re_s">店舗</label><select id="re_s">${SALL.map(s => `<option value="${esc(s.id)}" ${s.id === r.sid ? 'selected' : ''}>${esc(s.n)}</option>`).join('')}</select></div></div>` : ''}
+    <div class="row" style="margin-top:8px"><button class="primary" id="re_save">修正を保存</button><button id="re_del">この記録を削除</button><button id="re_close" style="flex:0 1 80px">閉じる</button></div></div>`;
+  $('#recEdit').scrollIntoView({block: 'nearest'});
+  const done = msg => { save(); renderAll(); openProduct(pid); flash('#listStatus', msg); };
+  $('#re_close').onclick = () => { $('#recEdit').innerHTML = ''; };
+  $('#re_save').onclick = () => {
+    const na = $('#re_t').value === '取扱なし', price = na ? null : Number($('#re_p').value);
+    if (!na && !price) { alert('価格を入力（見当たらない商品は区分を「取扱なし」に）'); return; }
+    const ch = {price, type: na ? '' : $('#re_t').value, avail: na ? '取扱なし' : '販売'};
+    if (isObs) { Object.assign(o, ch, {edited: true}); const d = $('#re_d').value; if (d) { o.date = d; o.fy = fyOf(d); } o.sid = $('#re_s').value || o.sid; }
+    else D.recx[key] = {...(D.recx[key] || {}), ...ch};
+    done('記録を修正した');
+  };
+  $('#re_del').onclick = () => {
+    if (!confirm('この記録を削除する？')) return;
+    if (isObs) D.obs.splice(D.obs.indexOf(o), 1); else D.recx[key] = {del: 1};
+    done('記録を削除した');
+  };
+}
+function renderHiddenProds() {
+  const pm = pmap(), hid = Object.values(pm).filter(p => p.hidden), mg = Object.keys(D.merge).filter(k => pm[k]);
+  $('#hiddenProds').innerHTML = (hid.length || mg.length) ? hid.map(p => `<div class="prod" style="align-items:center"><div style="flex:1">${esc(p.n)}<div class="muted">非表示</div></div><button data-pshow="${esc(p.id)}">再表示</button></div>`).join('') +
+    mg.map(k => `<div class="prod" style="align-items:center"><div style="flex:1">${esc(pm[k].n)}<div class="muted">→「${esc((pm[mergedTo(k)] || {}).n || '')}」に統合</div></div><button data-unmerge="${esc(k)}">統合を解除</button></div>`).join('') : '<div class="muted">なし</div>';
+}
+$('#hiddenProds').addEventListener('click', e => {
+  const s = e.target.closest('[data-pshow]'); if (s) { D.prodx[s.dataset.pshow].hidden = false; save(); renderAll(); return; }
+  const u = e.target.closest('[data-unmerge]'); if (u) { delete D.merge[u.dataset.unmerge]; save(); renderAll(); }
+});
 $('#dlgClose').onclick = () => $('#dlg').close();
 
 // ---------- 初期データ・バックアップ
@@ -882,6 +1024,7 @@ $('#exportBtn').onclick = () => {
   const out = {...D, key: undefined, seed: undefined, exported: new Date().toISOString()};
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], {type: 'application/json'}));
   a.download = `price-watch-backup-${TODAY}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  D.lastExport = new Date().toISOString(); D.obsAtExport = D.obs.length; save(); renderNag();
   flash('#bkStatus', `書き出した（店頭記録 ${D.obs.length}件）`);
 };
 $('#importFile').addEventListener('change', async e => {
@@ -890,6 +1033,8 @@ $('#importFile').addEventListener('change', async e => {
     const b = await readJSON(f), seen = new Set(D.obs.map(o => o.ts + o.pid + o.sid));
     const add = (b.obs || []).filter(o => !seen.has(o.ts + o.pid + o.sid));
     D.obs.push(...add); Object.assign(D.prodx, b.prodx || {}); Object.assign(D.geo, b.geo || {}); for (const k in (b.alias || {})) D.alias[k] = {...(D.alias[k] || {}), ...b.alias[k]}; D.flyer.push(...(b.flyer || []));
+    for (const s of (b.storeAdd || [])) if (!D.storeAdd.some(x => x.id === s.id)) D.storeAdd.push(s);
+    Object.assign(D.storex, b.storex || {}); Object.assign(D.recx, b.recx || {}); Object.assign(D.merge, b.merge || {}); buildStores();
     save(); renderAll(); flash('#bkStatus', `読み込んだ（追加 ${add.length}件）`);
   } catch (err) { flash('#bkStatus', '読み込めない：' + err.message); }
 });
@@ -900,8 +1045,8 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
 });
 function renderAll() {
-  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats();
-  $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
+  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats(); renderHiddenProds(); renderNag();
+  $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${SEED_S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
   $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
 }
 (async () => {

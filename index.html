@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b7">
+<meta name="pw-version" content="Rev.0.1b8">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -82,6 +82,12 @@ dialog::backdrop{background:#0008}
 #hvAim.rc{border-color:#27c46b}
 #hvAim.rc~#hvMsg{background:#1e9e55e6}
 #hvAim.rc~#hvShot,#hvAim.rc~#hvRc,#hvAim.rc~#hvState{display:none}
+#hover.confirm #hvShot,#hover.confirm #hvRc,#hover.confirm #hvAim,#hover.confirm #hvState{display:none!important}
+#hover.confirm #hvVideo{visibility:hidden}
+#bkNag{display:none;margin:8px 0;padding:10px 12px;border:2px solid var(--red);border-radius:10px;font-size:14px}
+#bkNag.on{display:block}
+.chip.add{border-style:dashed}
+.recx{background:var(--bg)}
 
 /* 親指操作の配置：画面の端ではなく、下から約1/4〜1/3・端から1割ほど内側（親指が自然に届く範囲）に大きめのボタンを縦に並べる */
 #hover.hand-left #hvShot,#hover.hand-right #hvShot{bottom:calc(18% + env(safe-area-inset-bottom));width:46%;max-width:220px;min-height:58px;font-size:16px;font-weight:700}
@@ -119,6 +125,7 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
     <div class="status" id="geoStatus"></div>
     <div class="chips" id="storeChips"></div>
     <div class="row"><button id="geoBtn">現在地で店舗を判定</button></div>
+    <div id="bkNag"></div>
 
     <div class="card">
       <button id="hoverBtn" class="primary big" style="margin-bottom:8px">かざして読み取り</button>
@@ -192,9 +199,16 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
       <div class="status" id="bkStatus"></div>
     </div>
     <div class="card">
-      <b>店舗（並び順・位置）</b>
-      <p class="muted">≡ を押さえて上下に動かすと、店の並び順を変えられる（店頭タブ・一覧の列・選択欄に反映）。位置を登録済みの店は、半径内に入ると自動で選択される。</p>
+      <b>店舗（追加・名前・並び順・位置）</b>
+      <p class="muted">≡ を押さえて上下に動かすと、店の並び順を変えられる（店頭タブ・一覧の列・選択欄に反映）。位置を登録済みの店は、半径内に入ると自動で選択される。「非表示」にした店は記録を残したまま選択欄から外れる。</p>
+      <div class="row"><input id="newStoreName" placeholder="新しい店の名前（例：西友 大船店）"><button id="newStoreBtn" style="flex:0 1 90px">追加</button></div>
       <div id="geoList"></div>
+      <div id="hiddenStores"></div>
+    </div>
+    <div class="card">
+      <b>非表示・統合した商品</b>
+      <p class="muted">商品の画面（商品名をタップ）で「非表示」「統合」ができる。ここから元に戻せる。</p>
+      <div id="hiddenProds"></div>
     </div>
     <details class="card" id="advanced">
       <summary><b style="white-space:nowrap">詳細設定</b><span class="muted">AIモデル・読み取りの調整・初期データ</span></summary>
@@ -244,6 +258,6 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b7"></script>
+<script src="app.js?v=Rev.0.1b8"></script>
 </body>
 </html>
