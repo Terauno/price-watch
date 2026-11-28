@@ -1,5 +1,6 @@
 'use strict';
 {
+const APP_VER = '2026.11.28-7';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -7,7 +8,9 @@ const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-$
 const now = new Date(), TODAY = iso(now);
 const fyOf = s => { const [y, m] = s.split('-').map(Number); return m >= 4 ? y : y - 1; };
 const CUR_FY = fyOf(TODAY);
-$('#today').textContent = `${TODAY}（${CUR_FY}年度）`;
+$('#today').textContent = `${TODAY}（${CUR_FY}年度）・版 ${APP_VER}`;
+{ const hv = document.querySelector('meta[name=pw-version]')?.content;
+  if (hv !== APP_VER) setTimeout(() => { const el = document.querySelector('#scanStatus'); el.textContent = `画面（index.html：${hv || '旧版'}）とプログラム（app.js：${APP_VER}）の版が違う。両方を差し替えて、アプリを閉じてから開き直す`; el.classList.add('on'); }, 0); }
 $('#saleTitle').textContent = `本日（${now.getMonth()+1}/${now.getDate()}）の特売`;
 
 // ---------- 端末内保存
