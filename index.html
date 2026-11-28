@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b8">
+<meta name="pw-version" content="Rev.0.1b9">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -67,9 +67,13 @@ dialog::backdrop{background:#0008}
 #hvVideo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #hvAim{position:absolute;left:2%;right:2%;top:calc(56px + env(safe-area-inset-top));bottom:calc(66px + env(safe-area-inset-bottom));border:5px solid var(--yel);border-radius:14px;pointer-events:none;transition:border-color .3s ease}
 .hvtop{position:absolute;left:0;right:0;top:0;padding:calc(8px + env(safe-area-inset-top)) 8px 8px;display:flex;gap:5px;align-items:center;flex-wrap:nowrap;overflow:hidden;color:#fff;background:#000a}
-.hvtop button{min-height:40px;padding:6px 10px;background:#fff;color:#111;flex:none}
-.hvtop b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:5em}
-.c2{font-size:11px;padding:3px 7px;flex:none;border-radius:999px;border:1px solid #888;color:#aaa;white-space:nowrap}
+.hvtop button{min-height:40px;padding:6px 7px;font-size:14px;background:#fff;color:#111;flex:none}
+.hvtop b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:5em;min-width:2.5em;flex:0 1 auto}
+#hover.shelf .c2{display:none}
+@media (max-width:399px){.hvtop .c2{padding:2px 3px;font-size:9px}.hvtop b{max-width:4em}}
+@media (max-width:370px){.hvtop .c2{display:none}}
+#hvShelfBtn{padding:6px 6px!important}
+.c2{font-size:10px;padding:3px 5px;flex:none;border-radius:999px;border:1px solid #888;color:#aaa;white-space:nowrap}
 .c2.lit{background:var(--yel);color:#111;border-color:var(--yel);font-weight:800}
 .hvauto{display:flex;align-items:center;gap:4px;color:#fff;font-size:13px;margin:0}
 .hvauto input{width:20px;height:20px;min-height:0;margin:0}
@@ -84,6 +88,10 @@ dialog::backdrop{background:#0008}
 #hvAim.rc~#hvShot,#hvAim.rc~#hvRc,#hvAim.rc~#hvState{display:none}
 #hover.confirm #hvShot,#hover.confirm #hvRc,#hover.confirm #hvAim,#hover.confirm #hvState{display:none!important}
 #hover.confirm #hvVideo{visibility:hidden}
+#hvShelfBtn[aria-pressed=true]{background:#4aa3ff;color:#fff;border-color:#4aa3ff}
+#hover.shelf #hvAim{border-color:#4aa3ff!important}
+#hover.shelf #hvRc{display:none}
+#hvSheet .chip[aria-pressed=true],#scanResult .chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 #bkNag{display:none;margin:8px 0;padding:10px 12px;border:2px solid var(--red);border-radius:10px;font-size:14px}
 #bkNag.on{display:block}
 .chip.add{border-style:dashed}
@@ -193,6 +201,12 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
       <p class="muted">自動確定：バーコードか覚えた棚札の表記で商品が確実に分かり、価格が前回と同じときだけ、確定のタップなしで記録する（その間に画面に触れると取消）。読み取り画面の「自動」と同じ設定。</p>
     </div>
     <div class="card">
+      <b>消費税率</b>
+      <p class="muted">価格は税抜で記録・比較する。税込はここの税率で計算して脇に表示（税率が変わったらここを変える）。</p>
+      <div class="row"><div><label for="taxRed">軽減税率（食品など）％</label><input id="taxRed" inputmode="decimal"></div><div><label for="taxStd">標準税率 ％</label><input id="taxStd" inputmode="decimal"></div></div>
+      <details style="margin-top:6px"><summary>カテゴリごとの税率区分</summary><div id="taxCats"></div></details>
+    </div>
+    <div class="card">
       <b>バックアップ</b>
       <p class="muted">記録はこの端末のブラウザ内に保存。機種変更やブラウザのデータ削除に備えて定期的に書き出す。</p>
       <div class="row"><button id="exportBtn">書き出す（JSON）</button><span class="btn">読み込む<input id="importFile" type="file" accept=".json,application/json"></span></div>
@@ -253,11 +267,11 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 </nav>
 
 <div id="hover"><video id="hvVideo" playsinline muted></video><div id="hvAim"></div>
-<div class="hvtop"><b id="hvStore"></b><span class="c2" id="cB">バーコード</span><span class="c2" id="cT">棚札</span><span class="c2" id="cP">商品</span><span style="flex:1"></span><label class="hvauto" style="flex:none"><input type="checkbox" id="hvAuto">自動</label><button id="hvClose">閉じる</button></div>
+<div class="hvtop"><b id="hvStore"></b><span class="c2" id="cB">バーコード</span><span class="c2" id="cT">棚札</span><span class="c2" id="cP">商品</span><span style="flex:1"></span><button id="hvShelfBtn" aria-pressed="false">棚まとめ</button><label class="hvauto" style="flex:none"><input type="checkbox" id="hvAuto">自動</label><button id="hvClose">閉じる</button></div>
 <div id="hvMsg"></div><div id="hvState"></div><button id="hvShot">今すぐAI判定</button><button id="hvRc">レシート</button><div id="hvSheet"></div></div>
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b8"></script>
+<script src="app.js?v=Rev.0.1b9"></script>
 </body>
 </html>
