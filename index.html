@@ -164,6 +164,9 @@ dialog::backdrop{background:#0008}
       <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoUp">新しいおすすめモデルが出たら自動で切り替える</label>
       <p class="muted">モデル一覧は3日ごとに自動で確認。提供が終わったモデルは、おすすめに自動で切り替える。</p>
       <div class="row"><button id="refreshModels">モデル一覧を今すぐ更新</button></div>
+      <p style="margin:10px 0 2px"><b>本日のAI使用回数（この端末）</b></p>
+      <div class="muted" id="usage"></div>
+      <p class="muted">無料枠はモデルごとに1日の回数上限がある（例：Flash は20回、Flash-Lite は500回程度）。毎日 日本時間17時ごろ（夏時間中は16時ごろ）にリセット。上限に達したモデルは回復まで自動で避ける。</p>
     </div>
     <div class="card">
       <b>かざして読み取りの調整</b>

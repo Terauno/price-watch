@@ -71,11 +71,24 @@ D.cfg = {...CFG0, ...(D.cfg || {})};
 D.ai = Object.assign({fast: {model: '', think: 'minimal'}, deep: {model: '', think: 'low'}}, D.ai || {});
 if (D.model && !D.ai.fast.model) D.ai.fast.model = D.model;   // 旧設定からの引き継ぎ
 let LAST_MS = 0;
+// 無料枠の管理：日次の回数はアメリカ太平洋時間の0時（日本時間17時前後）にリセット
+const pacDay = () => new Date().toLocaleDateString('en-CA', {timeZone: 'America/Los_Angeles'});
+D.usage = D.usage?.day === pacDay() ? D.usage : {day: pacDay(), n: {}};
+D.quota = D.quota || {};
+const countUse = m => { if (D.usage.day !== pacDay()) D.usage = {day: pacDay(), n: {}}; D.usage.n[m] = (D.usage.n[m] || 0) + 1; save(); renderUsage(); };
+const hhmm = t => new Date(t).toLocaleTimeString('ja-JP', {hour: '2-digit', minute: '2-digit'});
+const blocked = m => (D.quota[m] || 0) > Date.now();
+function renderUsage() {
+  const el = $('#usage'); if (!el) return;
+  const rows = Object.entries(D.usage.n).map(([m, n]) => `${esc(m)}：${n}回${blocked(m) ? `（上限到達。${hhmm(D.quota[m])}ごろ回復）` : ''}`);
+  el.innerHTML = rows.length ? rows.join('<br>') : 'まだ使っていない';
+}
 const NOTHINK = new Set();   // 考える量の指定を受け付けなかったモデル
 const KIND = {fast: '店頭（かざす・棚札）', deep: 'レシート・チラシ'};
 async function callModel(model, parts, think) {
   const gen = {responseMimeType: 'application/json'};
   if (think && think !== 'auto' && !NOTHINK.has(model)) gen.thinkingConfig = {thinkingLevel: think};
+  countUse(model);
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': D.key},
     body: JSON.stringify({contents: [{role: 'user', parts}], generationConfig: gen})
@@ -84,7 +97,15 @@ async function callModel(model, parts, think) {
   if (!res.ok) {
     // 考える量の指定に非対応のモデルは、指定を外してやり直す
     if (res.status === 400 && gen.thinkingConfig && /think/i.test(j.error?.message || '')) { NOTHINK.add(model); return callModel(model, parts, 'auto'); }
-    const e = new Error(`[${res.status}] ${j.error?.status || ''} ${j.error?.message || ''}`.trim()); e.status = res.status; e.body = j.error?.message || ''; throw e;
+    const msg = j.error?.message || '';
+    if (res.status === 429) {
+      const r = msg.match(/retry in\s*(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i), ms = r ? ((+r[1] || 0) * 3600 + (+r[2] || 0) * 60 + (+r[3] || 0)) * 1000 : 60000;
+      const daily = /per day|PerDay/i.test(msg);
+      D.quota[model] = Date.now() + Math.max(ms, 5000); save(); renderUsage();
+      const e = new Error(daily ? `${model} は本日の無料枠を使い切った（${hhmm(D.quota[model])}ごろ回復）` : `${model} は1分あたりの上限に達した（少し待って再試行）`);
+      e.status = 429; e.body = msg; throw e;
+    }
+    const e = new Error(`[${res.status}] ${j.error?.status || ''} ${msg}`.trim()); e.status = res.status; e.body = msg; throw e;
   }
   const c = j.candidates?.[0];
   const t = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
@@ -98,7 +119,9 @@ async function gemini(prompt, blob, kind = 'fast') {
   const b64s = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); })));
   const parts = [{text: prompt}, ...b64s.map(d => ({inline_data: {mime_type: 'image/jpeg', data: d}}))];
   const main = D.ai[kind].model, other = D.ai[kind === 'fast' ? 'deep' : 'fast'].model;
-  const cands = [...new Set([main, other, ...(D.models || [])].filter(Boolean))].slice(0, 3);
+  const all = [...new Set([main, other, ...(D.models || []).filter(n => /flash|hydrogen/.test(n))].filter(Boolean))];
+  const cands = all.filter(m => !blocked(m)).slice(0, 3);
+  if (!cands.length) throw new Error('使えるモデルがすべて上限に達している。' + all.slice(0, 3).map(m => `${m}：${hhmm(D.quota[m])}ごろ回復`).join('、'));
   const tried = []; let last;
   for (const m of cands) {
     const t0 = performance.now();
@@ -120,7 +143,7 @@ function bestOf(ms, re) { return ms.filter(n => re.test(n) && !/preview|exp/.tes
 // モデル一覧の取得と、新モデルへの追随
 const recFor = (ms, k) => k === 'fast'
   ? (bestOf(ms, /flash-lite/) || bestOf(ms, /hydrogen/) || bestOf(ms, /flash/) || ms[0] || '')
-  : (bestOf(ms, /hydrogen/) || bestOf(ms, /flash$/) || bestOf(ms, /flash/) || ms[0] || '');
+  : (bestOf(ms, /flash-lite/) || bestOf(ms, /hydrogen/) || bestOf(ms, /flash$/) || ms[0] || '');
 async function pickModel(silent) {
   const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': D.key}});
   const j = await res.json(); if (!res.ok) throw new Error(j.error?.message || res.status);
@@ -192,7 +215,7 @@ for (const k of ['fast', 'deep']) {
 for (const k in CFG0) $(`#c_${k}`).onchange = e => { const v = Number(e.target.value); if (v > 0) { D.cfg[k] = k === 'res' ? Math.round(v) : Math.round(v * 1000); save(); } };
 $('#cfgReset').onclick = () => { D.cfg = {...CFG0}; D.ai.fast.think = 'minimal'; D.ai.deep.think = 'low'; save(); renderAiSettings(); flash('#keyStatus', '速度の設定を既定に戻した'); };
 $('#key').value = D.key;
-renderAiSettings(); renderModelNotice();
+renderAiSettings(); renderModelNotice(); renderUsage();
 if (D.key && Date.now() - (D.modelsAt || 0) > 3 * 864e5) pickModel(true).catch(() => {});
 $('#keySave').onclick = async () => {
   D.key = $('#key').value.trim(); save();
