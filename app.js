@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b4';
+const APP_VER = 'Rev.0.1b5';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -242,7 +242,14 @@ for (const k of ['fast', 'deep']) {
 }
 for (const k in CFG0) $(`#c_${k}`).onchange = e => { const v = Number(e.target.value); if (v > 0) { D.cfg[k] = k === 'res' ? Math.round(v) : Math.round(v * 1000); save(); } };
 D.hand = D.hand || 'left';
-function applyHand() { const o = $('#hover'); o.classList.remove('hand-left', 'hand-right', 'hand-std'); o.classList.add('hand-' + D.hand); }
+function applyHand() {
+  const o = $('#hover'); o.classList.remove('hand-left', 'hand-right', 'hand-std', 'hand-custom'); o.classList.add('hand-' + D.hand);
+  for (const id of ['hvShot', 'hvRc']) {   // 自由配置：保存した位置（画面に対する割合）に置く
+    const b = $('#' + id), p = D.hand === 'custom' && (D.btnPos || {})[id];
+    if (p) Object.assign(b.style, {left: p.x + '%', top: p.y + '%', right: 'auto', bottom: 'auto'});
+    else b.removeAttribute('style');
+  }
+}
 $('#handSel').value = D.hand;
 $('#handSel').onchange = e => { D.hand = e.target.value; save(); applyHand(); };
 $('#cfgReset').onclick = () => { D.cfg = {...CFG0}; D.ai.fast.think = 'minimal'; D.ai.deep.think = 'low'; save(); renderAiSettings(); flash('#keyStatus', '速度の設定を既定に戻した'); };
@@ -544,8 +551,37 @@ function closeHover() {
   H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on'); renderAll();
 }
 $('#hvClose').onclick = closeHover;
-$('#hvRc').onclick = () => receiptFromHover(false);
-$('#hvShot').onclick = async () => { const g = grab($('#hvVideo')); if (g) { H.doneThumb = null; H.doneJan = null; H.calls = Math.min(H.calls || 0, 3); await capture(g, Date.now(), true); } };
+// ボタンを長押しすると、好きな位置にドラッグで動かせる（離した位置を保存）
+let BTN_MOVED = false;
+for (const id of ['hvShot', 'hvRc']) {
+  const b = $('#' + id); let t = null, st = null, mv = false;
+  b.addEventListener('pointerdown', e => {
+    st = {x: e.clientX, y: e.clientY, r: b.getBoundingClientRect()}; mv = false;
+    t = setTimeout(() => { mv = true; b.classList.add('moving'); navigator.vibrate?.(30); b.setPointerCapture?.(e.pointerId); }, 450);
+  });
+  b.addEventListener('pointermove', e => {
+    if (!st) return;
+    if (!mv) { if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) { clearTimeout(t); st = null; } return; }
+    e.preventDefault();
+    const x = Math.min(innerWidth - st.r.width, Math.max(0, st.r.left + e.clientX - st.x)), y = Math.min(innerHeight - st.r.height, Math.max(50, st.r.top + e.clientY - st.y));
+    Object.assign(b.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
+  });
+  const up = () => {
+    clearTimeout(t);
+    if (mv) {
+      const r = b.getBoundingClientRect();
+      D.btnPos = D.btnPos || {};
+      for (const k of ['hvShot', 'hvRc']) { const rr = $('#' + k).getBoundingClientRect(); D.btnPos[k] = {x: +(rr.left / innerWidth * 100).toFixed(1), y: +(rr.top / innerHeight * 100).toFixed(1)}; }
+      D.hand = 'custom'; $('#handSel').value = 'custom'; save(); applyHand();
+      b.classList.remove('moving'); BTN_MOVED = true; setTimeout(() => { BTN_MOVED = false; }, 400); void r;
+    }
+    st = null; mv = false;
+  };
+  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+}
+$('#hvRc').onclick = () => { if (BTN_MOVED) return; receiptFromHover(false); };
+$('#hvShot').onclick = async () => { if (BTN_MOVED) return; const g = grab($('#hvVideo')); if (g) { H.doneThumb = null; H.doneJan = null; H.calls = Math.min(H.calls || 0, 3); await capture(g, Date.now(), true); } };
 $('#hvAuto').onchange = e => { D.autoConfirm = e.target.checked; save(); $('#autoSet').checked = D.autoConfirm; };
 $('#autoSet').onchange = e => { D.autoConfirm = e.target.checked; save(); };
 $('#autoSet').checked = !!D.autoConfirm;
