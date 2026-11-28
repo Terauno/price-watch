@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = '2026.11.28-7';
+const APP_VER = 'Rev.0.1';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -8,7 +8,7 @@ const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-$
 const now = new Date(), TODAY = iso(now);
 const fyOf = s => { const [y, m] = s.split('-').map(Number); return m >= 4 ? y : y - 1; };
 const CUR_FY = fyOf(TODAY);
-$('#today').textContent = `${TODAY}（${CUR_FY}年度）・版 ${APP_VER}`;
+$('#today').textContent = `${TODAY}（${CUR_FY}年度）${' ' + APP_VER}`;
 { const hv = document.querySelector('meta[name=pw-version]')?.content;
   if (hv !== APP_VER) setTimeout(() => { const el = document.querySelector('#scanStatus'); el.textContent = `画面（index.html：${hv || '旧版'}）とプログラム（app.js：${APP_VER}）の版が違う。両方を差し替えて、アプリを閉じてから開き直す`; el.classList.add('on'); }, 0); }
 $('#saleTitle').textContent = `本日（${now.getMonth()+1}/${now.getDate()}）の特売`;
@@ -51,7 +51,6 @@ $('#storeChips').addEventListener('click', e => {
   D.store = b.dataset.s;
   if (geoPending) { D.geo[D.store] = {lat: geoPending.lat, lng: geoPending.lng, r: 100}; flash('#geoStatus', `${sname(D.store)}の位置を登録。次回から自動選択`); geoPending = null; }
   save(); renderStores(); renderQuick();
-  if (pendingFile) { const f = pendingFile; pendingFile = null; onShot(f); }
 });
 $('#geoList').addEventListener('click', e => { const b = e.target.closest('[data-ungeo]'); if (b) { delete D.geo[b.dataset.ungeo]; save(); renderStores(); } });
 const dist = (a, b) => { const R = 6371e3, t = x => x * Math.PI / 180, dl = t(b.lat - a.lat), dn = t(b.lng - a.lng); const h = Math.sin(dl/2)**2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(h)); };
@@ -260,25 +259,27 @@ async function shrink(file, max = 1600) {
 }
 
 // ---------- 棚札
-async function onShot(f) {
+// 写真から読み込む：レシートか棚札かをAIが見分けて振り分ける（1回の送信で両方に対応）
+$('#photoIn').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; readPhoto(f); });
+async function readPhoto(f) {
   if (!f) return;
-  if (!D.store) { pendingFile = f; flash('#scanStatus', '写真を受け取った。「いまの店」を選ぶと読み取り開始'); scrollTo(0, 0); return; }
-  flash('#scanStatus', '読み取り中…'); $('#scanResult').innerHTML = '';
+  flash('#scanStatus', '写真を読み取り中…'); $('#scanResult').innerHTML = '';
   try {
-    let {blob, code} = await shrink(f);
-    const pm = pmap(), byJan = code && Object.values(pm).find(p => p.jan === code);
-    const j = await gemini(`日本のスーパーの棚札（または商品）の写真。次のJSONだけを返す。
-{"name":商品名,"jan":写っていればJAN13桁またはnull,"price":支払う税込価格(数値。読めなければnull),"price_excl":本体価格またはnull,"regular_price":通常価格の表示があれば数値またはnull,"price_type":"通常"または"特売"(赤POP・特価・本日限り・割引・二重価格表示なら特売),"qty":内容量の数値またはnull,"qty_unit":"g","ml","個","枚","m"など,"unit_price_label":棚札に印字の単位価格またはnull,"period":特売期間またはnull,"pb":PB品ならtrue,"match_id":下の一覧で同じ商品のID(容量違いは別商品。無ければnull)}
-税込価格と本体価格が併記されている場合、priceは税込。
-商品一覧:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob);
+    let {blob, code} = await shrink(f, 2400);
+    const j = await gemini(`画像は日本の店舗の「レシート」か「棚札・商品」のどちらか。まず判定し、次のJSONだけを返す。
+{"type":"receipt"または"tag","receipt":typeがreceiptのとき ${RC_SCHEMA}（それ以外はnull）,"tag":typeがtagのとき ${TAG_SCHEMA}（それ以外はnull）}
+レシートの場合の注意：
+${RC_RULES}棚札の場合：税込と本体価格の併記なら税込。棚札が複数写っていれば中央に最も近いもの。
+${LIST()}`, blob, 'deep');
     blob = null;
-    j.jan = code || j.jan || null;
-    renderScan(j, byJan?.id || (pm[j.match_id] ? j.match_id : ''));
-    flash('#scanStatus', (code ? `バーコード：${code}` : '') + secs());
+    if (j.type === 'receipt' && j.receipt) { applyReceipt(j.receipt); return; }
+    const t = j.tag || j; t.jan = code || t.jan || null;
+    if (!D.store) { flash('#scanStatus', '棚札として読み取った。「いまの店」を選んでから、もう一度読み込む'); scrollTo(0, 0); return; }
+    const pm = pmap(), byJan = code && Object.values(pm).find(p => p.jan === code);
+    renderScan(t, byJan?.id || (pm[t.match_id] ? t.match_id : ''));
+    flash('#scanStatus', '棚札として読み取り' + (code ? `・バーコード：${code}` : '') + secs());
   } catch (err) { flash('#scanStatus', '読み取れなかった：' + err.message); }
 }
-for (const id of ['#cam', '#pick']) $(id).addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; onShot(f); });
 
 function renderScan(j, pid, src = '店頭撮影') {
   const L = latest(), pm = pmap(), prev = pid ? L[pid + '|' + D.store] : null;
@@ -530,22 +531,16 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && H.s
 
 // ---------- レシート取り込み
 let RC = null;
-$('#receipt').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) readReceipt(f); });
-async function readReceipt(f) {
-  document.querySelector('nav button[data-v=shop]').click();
-  flash('#scanStatus', 'レシートを読み取り中…（10〜20秒）'); $('#scanResult').innerHTML = '';
-  try {
-    let {blob} = await shrink(f, 2400);
-    const j = await gemini(`日本の店舗のレシート画像。次のJSONだけを返す。
-{"store":店名,"date":"YYYY-MM-DD"（読めなければnull）,"items":[{"line":レシート上の品名そのまま,"item":正式な商品名（略称を補って。例：ロート養潤水α）,"generic":一般的な品目名（例：目薬、牛乳、トイレットペーパー）,"category":カテゴリ（例：医薬品、乳製品、日用品）,"qty":個数（なければ1）,"price":1点あたりの実際の支払額（税込・値引き後の数値）,"discount":値引き額（なければnull）,"match_id":下の商品一覧で同じ商品のID（無ければnull）,"score":一致度0〜1}]}
-- 値引き・割引・クーポンの行は、直前の品目のdiscountとして反映し、独立した品目にしない。
+const LIST = () => `店舗一覧：${S.map(s => s.n).join('、')}\n商品一覧:\n${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`;
+const RC_SCHEMA = `{"store":店名,"date":"YYYY-MM-DD"（読めなければnull）,"items":[{"line":レシート上の品名そのまま,"item":正式な商品名（略称を補って。例：ロート養潤水α）,"generic":一般的な品目名（例：目薬、牛乳、トイレットペーパー）,"category":カテゴリ（例：医薬品、乳製品、日用品）,"qty":個数（なければ1）,"price":1点あたりの実際の支払額（税込・値引き後の数値）,"discount":値引き額（なければnull）,"match_id":下の商品一覧で同じ商品のID（無ければnull）,"score":一致度0〜1}]}`;
+const RC_RULES = `- 値引き・割引・クーポンの行は、直前の品目のdiscountとして反映し、独立した品目にしない。
 - 外税表示のレシートは、税率（軽減税率の印がある品目は8%、それ以外は10%）を掛けて税込に直し、1円未満は切り捨て。
 - 小計・合計・税・ポイント・支払方法の行は含めない。
 - 容量違いは別商品として扱う。
-店舗一覧：${S.map(s => s.n).join('、')}
-商品一覧:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob, 'deep');
-    blob = null;
+`;
+const RC_PROMPT = () => `日本の店舗のレシート画像。次のJSONだけを返す。\n${RC_SCHEMA}\n${RC_RULES}${LIST()}`;
+const TAG_SCHEMA = `{"name":商品名,"jan":写っていればJAN13桁またはnull,"price":支払う税込価格(数値。読めなければnull),"price_excl":本体価格またはnull,"regular_price":通常価格の表示があれば数値またはnull,"price_type":"通常"または"特売"(赤POP・特価・本日限り・割引・二重価格表示なら特売),"qty":内容量の数値またはnull,"qty_unit":"g","ml","個","枚","m"など,"unit_price_label":棚札に印字の単位価格またはnull,"period":特売期間またはnull,"pb":PB品ならtrue,"match_id":下の一覧で同じ商品のID(容量違いは別商品。無ければnull)}`;
+function applyReceipt(j) {
     const sid = (S.find(s => j.store && (String(j.store).includes(s.n) || s.n.includes(j.store))) || {}).id || D.store || '';
     const pm = pmap();
     const items = (j.items || []).filter(i => i && i.price != null && i.line).map(i => {
@@ -557,6 +552,15 @@ ${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, blob, 'deep');
     });
     RC = {sid, store: j.store || '', date: /^\d{4}-\d{2}-\d{2}$/.test(j.date || '') ? j.date : TODAY, items};
     renderReceipt(); flash('#scanStatus', `${items.length}品目を読み取り。記録する品目を確認` + secs());
+}
+async function readReceipt(f) {
+  document.querySelector('nav button[data-v=shop]').click();
+  flash('#scanStatus', 'レシートを読み取り中…（10〜20秒）'); $('#scanResult').innerHTML = '';
+  try {
+    let {blob} = await shrink(f, 2400);
+    const j = await gemini(`${RC_PROMPT()}`, blob, 'deep');
+    blob = null;
+    applyReceipt(j);
   } catch (err) { flash('#scanStatus', 'レシートを読み取れなかった：' + err.message); }
 }
 function renderReceipt() {
@@ -671,14 +675,7 @@ function renderSale() {
 
 // ---------- ネット
 const links = p => { const k = encodeURIComponent(p.jan || p.n); return `<a class="btn" href="https://www.amazon.co.jp/s?k=${k}" target="_blank" rel="noopener">Amazon</a> <a class="btn" href="https://shopping.yahoo.co.jp/search?p=${k}" target="_blank" rel="noopener">Yahoo!</a>`; };
-function renderNet() {
-  const q = $('#q3').value.trim(), L = latest();
-  $('#netList').innerHTML = allProducts().filter(p => !q || p.n.includes(q)).slice(0, q ? 60 : 30).map(p => {
-    const m = S.map(s => L[p.id + '|' + s.id]).filter(r => r && r.price != null).sort((a, b) => a.price / (a.qty || 1) - b.price / (b.qty || 1))[0];
-    return `<div class="prod"><div><div>${esc(p.n)}</div><div class="muted">${m ? `店頭最安 ${yen(m.price)}円（${esc(sname(m.sid))}）` : '店頭記録なし'}${p.jan ? '・JAN ' + esc(p.jan) : ''}</div></div><div class="row" style="flex:none;gap:6px">${links(p)}</div></div>`;
-  }).join('');
-}
-$('#q3').addEventListener('input', renderNet);
+
 
 // ---------- 商品詳細
 function openProduct(id) {
@@ -725,7 +722,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
 });
 function renderAll() {
-  renderStores(); renderQuick(); renderList(); renderSale(); renderNet();
+  renderStores(); renderQuick(); renderList(); renderSale();
   $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
   $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
 }

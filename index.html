@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="2026.11.28-7">
+<meta name="pw-version" content="Rev.0.1">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -48,7 +48,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .best{background:light-dark(#fff4b8,#4a4210);font-weight:800}
 .carried{color:var(--sub);font-style:italic}
 .scroll{overflow-x:auto}
-nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:5}
 nav button{border:0;border-radius:0;min-height:62px;flex-direction:column;gap:0;font-size:12px;background:none}
 nav button b{font-size:15px}
 nav button[aria-current=true]{color:var(--red);font-weight:800;box-shadow:inset 0 3px 0 var(--red)}
@@ -94,6 +94,7 @@ dialog::backdrop{background:#0008}
 #hvSheet{position:absolute;left:0;right:0;bottom:0;max-height:48%;overflow:auto;background:var(--bg);border-radius:16px 16px 0 0;padding:12px 14px calc(12px + env(safe-area-inset-bottom))}
 #hvSheet:empty{display:none}
 #modelNotice[hidden]{display:none}
+details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:6px}
 </style>
 </head>
 <body>
@@ -111,11 +112,9 @@ dialog::backdrop{background:#0008}
 
     <div class="card">
       <button id="hoverBtn" class="primary big" style="margin-bottom:8px">かざして読み取り</button>
-      <div class="row">
-        <span class="btn big" style="font-size:16px">カメラで撮影<input id="cam" type="file" accept="image/*" capture="environment"></span>
-        <span class="btn big" style="font-size:16px">写真から選ぶ<input id="pick" type="file" accept="image/*"></span>
-      </div>
-      <div class="row" style="margin-top:8px"><button id="manualBtn">手入力で記録</button><span class="btn">レシート読み込み<input id="receipt" type="file" accept="image/*"></span></div>
+
+      <div class="row" style="margin-top:8px"><span class="btn" style="min-height:52px">写真から読み込む<input id="photoIn" type="file" accept="image/*"></span><button id="manualBtn" style="min-height:52px">手入力で記録</button></div>
+      <div class="muted" style="margin-top:6px">写真から読み込む：レシートか棚札かをAIが見分けて振り分け。</div>
       <div class="muted" style="margin-top:8px">画像は読み取り後すぐ破棄（端末にもサーバーにも残さない）。</div>
       <div class="status" id="scanStatus"></div>
       <div id="scanResult"></div>
@@ -147,66 +146,27 @@ dialog::backdrop{background:#0008}
     <div id="saleList"></div>
   </section>
 
-  <section class="view" id="v-net">
-    <h2>ネット価格の確認</h2>
-    <p class="muted">Amazon・Yahoo!ショッピングの検索結果へ移動（JAN登録済みの商品はJANで検索）。</p>
-    <input id="q3" type="search" placeholder="商品名で検索">
-    <div class="card" id="netList"></div>
-  </section>
+
 
   <section class="view" id="v-set">
     <h2>設定</h2>
     <div class="card">
       <b>AI読み取り（Gemini）</b>
       <label for="key">APIキー（この端末内にのみ保存）</label>
-      <input id="key" type="password" autocomplete="off" placeholder="AIza...">
+      <input id="key" type="password" autocomplete="off" placeholder="AQ. または AIza で始まるキー">
       <div class="row" style="margin-top:8px"><button id="keySave" class="primary">保存・接続確認</button></div>
       <div class="status" id="keyStatus"></div>
-    </div>
-    <div class="card">
-      <b>AIモデル（用途別）</b>
-      <p class="muted">店頭は速さ優先、レシート・チラシは読解力優先が目安。「試験」で応答時間を確認できる。</p>
-      <label for="m_fast">店頭（かざす読み取り・棚札の撮影）</label>
-      <div class="row"><select id="m_fast"></select><select id="t_fast" style="flex:0 1 130px" aria-label="考える量（店頭）"></select><button id="test_fast" style="flex:0 1 70px">試験</button></div>
-      <label for="m_deep">レシート・チラシ</label>
-      <div class="row"><select id="m_deep"></select><select id="t_deep" style="flex:0 1 130px" aria-label="考える量（レシート・チラシ）"></select><button id="test_deep" style="flex:0 1 70px">試験</button></div>
-      <p class="muted">右側は「考える量」。少ないほど速いが、複雑な読み取りでは誤りが増えることがある。</p>
       <div class="status on" id="modelNotice" hidden></div>
-      <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoUp">新しいおすすめモデルが出たら自動で切り替える</label>
-      <p class="muted">モデル一覧は3日ごとに自動で確認。提供が終わったモデルは、おすすめに自動で切り替える。</p>
-      <div class="row"><button id="refreshModels">モデル一覧を今すぐ更新</button></div>
-      <p style="margin:10px 0 2px"><b>本日のAI使用回数（この端末）</b></p>
-      <div class="muted" id="usage"></div>
-      <p class="muted">無料枠はモデルごとに1日の回数上限がある（例：Flash は20回、Flash-Lite は500回程度）。毎日 日本時間17時ごろ（夏時間中は16時ごろ）にリセット。上限に達したモデルは回復まで自動で避ける。</p>
-    </div>
-    <div class="card">
-      <b>かざして読み取りの調整</b>
-      <div class="row">
-        <div><label for="c_still">静止とみなす時間（秒）</label><input id="c_still" type="number" step="0.1" min="0.2" inputmode="decimal"></div>
-        <div><label for="c_gap">AIへの送信間隔（秒）</label><input id="c_gap" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
-      </div>
-      <div class="row">
-        <div><label for="c_auto">自動確定までの時間（秒）</label><input id="c_auto" type="number" step="0.5" min="1" inputmode="decimal"></div>
-        <div><label for="c_rcWait">レシート検出後の待ち時間（秒）</label><input id="c_rcWait" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
-      </div>
-      <div class="row">
-        <div><label for="c_res">AIに送る画像の大きさ（px）</label><input id="c_res" type="number" step="100" min="600" max="2000" inputmode="numeric"></div>
-        <div style="align-self:flex-end"><button id="cfgReset">既定に戻す</button></div>
-      </div>
-      <div class="row">
-        <div><label for="handSel">ボタンの配置（かざして読み取りの画面）</label><select id="handSel"><option value="left">左手の親指で操作（既定）</option><option value="right">右手の親指で操作</option><option value="std">標準（右下に横並び）</option></select></div>
-      </div>
-      <p class="muted">既定：静止0.3秒／送信間隔2.5秒／自動確定2秒／レシート待ち1.5秒／画像1400px。画像を小さくすると速くなるが、細かい文字が読みにくくなる。</p>
     </div>
     <div class="card">
       <b>かざして読み取り</b>
-      <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoSet">自動確定モード</label>
-      <p class="muted">バーコードか覚えた棚札の表記で商品が特定でき、価格が前回と同じなら、「自動確定までの時間」の後に自動で記録（画面に触れると取消）。</p>
-    </div>
-    <div class="card">
-      <b>初期データ（2023〜2026年度の移行データ）</b>
-      <p class="muted" id="seedInfo"></p>
-      <span class="btn">seed.json を読み込む<input id="seedFile" type="file" accept=".json,application/json"></span>
+      <div class="row">
+        <div><label for="c_still">静止とみなす時間（秒）</label><input id="c_still" type="number" step="0.1" min="0.2" inputmode="decimal"></div>
+        <div><label for="handSel">ボタンの配置</label><select id="handSel"><option value="left">左手の親指で操作（既定）</option><option value="right">右手の親指で操作</option><option value="std">標準（右下に横並び）</option></select></div>
+      </div>
+      <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:10px"><input type="checkbox" id="autoSet">自動確定モード</label>
+      <div class="row"><div><label for="c_auto">自動確定までの時間（秒）</label><input id="c_auto" type="number" step="0.5" min="1" inputmode="decimal"></div><div></div></div>
+      <p class="muted">自動確定：バーコードか覚えた棚札の表記で商品が確実に分かり、価格が前回と同じときだけ、確定のタップなしで記録する（その間に画面に触れると取消）。読み取り画面の「自動」と同じ設定。</p>
     </div>
     <div class="card">
       <b>バックアップ</b>
@@ -219,6 +179,35 @@ dialog::backdrop{background:#0008}
       <p class="muted">登録済みの店は、半径内に入ると自動で選択される。</p>
       <div id="geoList"></div>
     </div>
+    <details class="card" id="advanced">
+      <summary><b style="white-space:nowrap">詳細設定</b><span class="muted">AIモデル・読み取りの調整・初期データ</span></summary>
+      <h3 style="font-size:16px;margin:14px 0 4px">AIモデル（用途別）</h3>
+      <p class="muted">店頭は速さ優先、写真・レシート・チラシは読解力優先が目安。「試験」で応答時間を確認できる。</p>
+      <label for="m_fast">店頭（かざして読み取り）</label>
+      <div class="row"><select id="m_fast"></select><select id="t_fast" style="flex:0 1 130px" aria-label="考える量（店頭）"></select><button id="test_fast" style="flex:0 1 70px">試験</button></div>
+      <label for="m_deep">写真・レシート・チラシ</label>
+      <div class="row"><select id="m_deep"></select><select id="t_deep" style="flex:0 1 130px" aria-label="考える量（写真・レシート・チラシ）"></select><button id="test_deep" style="flex:0 1 70px">試験</button></div>
+      <p class="muted">右側は「考える量」。少ないほど速いが、複雑な読み取りでは誤りが増えることがある。</p>
+      <label class="hvauto" style="color:var(--ink);font-size:15px;margin-top:6px"><input type="checkbox" id="autoUp">新しいおすすめモデルが出たら自動で切り替える</label>
+      <p class="muted">モデル一覧は3日ごとに自動で確認。提供が終わったモデルは、おすすめに自動で切り替える。</p>
+      <div class="row"><button id="refreshModels">モデル一覧を今すぐ更新</button></div>
+      <p style="margin:10px 0 2px"><b>本日のAI使用回数（この端末）</b></p>
+      <div class="muted" id="usage"></div>
+      <p class="muted">無料枠はモデルごとに1日の回数上限がある（例：Flash は20回、Flash-Lite は500回程度）。毎日 日本時間17時ごろ（夏時間中は16時ごろ）にリセット。上限に達したモデルは回復まで自動で避ける。</p>
+      <h3 style="font-size:16px;margin:14px 0 4px">読み取りの調整</h3>
+      <div class="row">
+        <div><label for="c_gap">AIへの送信間隔（秒）</label><input id="c_gap" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
+        <div><label for="c_rcWait">レシート検出後の待ち時間（秒）</label><input id="c_rcWait" type="number" step="0.5" min="0.5" inputmode="decimal"></div>
+      </div>
+      <div class="row">
+        <div><label for="c_res">AIに送る画像の大きさ（px）</label><input id="c_res" type="number" step="100" min="600" max="2000" inputmode="numeric"></div>
+        <div style="align-self:flex-end"><button id="cfgReset">既定に戻す</button></div>
+      </div>
+      <p class="muted">既定：静止0.3秒／送信間隔2.5秒／自動確定2秒／レシート待ち1.5秒／画像1400px。画像を小さくすると速くなるが、細かい文字が読みにくくなる。</p>
+      <h3 style="font-size:16px;margin:14px 0 4px">初期データ（2023〜2026年度の移行データ）</h3>
+      <p class="muted" id="seedInfo"></p>
+      <span class="btn">seed.json を読み込む<input id="seedFile" type="file" accept=".json,application/json"></span>
+    </details>
   </section>
 </main>
 
@@ -226,7 +215,6 @@ dialog::backdrop{background:#0008}
   <button data-v="shop" aria-current="true"><b>店頭</b>記録</button>
   <button data-v="list"><b>一覧</b>比較</button>
   <button data-v="sale"><b>特売</b>チラシ</button>
-  <button data-v="net"><b>ネット</b>相場</button>
   <button data-v="set"><b>設定</b>データ</button>
 </nav>
 
@@ -236,6 +224,6 @@ dialog::backdrop{background:#0008}
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=2026.11.28-7"></script>
+<script src="app.js?v=Rev.0.1"></script>
 </body>
 </html>
