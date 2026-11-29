@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b10">
+<meta name="pw-version" content="Rev.0.1b11">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -210,6 +210,7 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
       <b>バックアップ</b>
       <p class="muted">記録はこの端末のブラウザ内に保存。機種変更やブラウザのデータ削除に備えて定期的に書き出す。</p>
       <div class="row"><button id="exportBtn">書き出す（JSON）</button><span class="btn">読み込む<input id="importFile" type="file" accept=".json,application/json"></span></div>
+      <label class="hvauto" style="color:var(--ink);font-size:14px"><input type="checkbox" id="bkThumbs">記録時の画像も含める（ファイルが大きくなる）</label>
       <div class="status" id="bkStatus"></div>
     </div>
     <div class="card">
@@ -230,6 +231,17 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
       <div class="row"><button id="rgAsk" class="primary">AIで組み替え案を作る</button><button id="rgUndo" hidden>元に戻す</button></div>
       <div class="status" id="rgStatus"></div>
       <div id="rgBox"></div>
+      <p class="muted" style="margin-top:12px">既存の記録の品名（例：アタックZERO つめかえ用 1460g）から、メーカー・ブランド・種類・形態・内容量をAIが推定して補う。品名に書かれていない項目は空のまま。</p>
+      <div class="row"><button id="idFill">記録の識別項目を補う</button></div>
+      <div class="status" id="idStatus"></div>
+    </div>
+    <div class="card">
+      <b>記録時の画像</b>
+      <p class="muted">かざして読み取り・写真・棚まとめで記録したとき、棚札と商品の小さな画像（1枚数KB）を端末内に残す。後から「何だったか」を確かめるため。残すのは品ごとの最新と要確認の記録だけで、180日で自動削除。レシートの画像は残さない。</p>
+      <label class="hvauto" style="color:var(--ink);font-size:15px"><input type="checkbox" id="thumbOn">画像を残す</label>
+      <div class="muted" id="thumbInfo"></div>
+      <div class="row" style="margin-top:6px"><button id="thumbClear">画像をすべて削除</button></div>
+      <div class="status" id="thumbStatus"></div>
     </div>
     <details class="card" id="advanced">
       <summary><b style="white-space:nowrap">詳細設定</b><span class="muted">AIモデル・読み取りの調整・初期データ</span></summary>
@@ -279,6 +291,6 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b10"></script>
+<script src="app.js?v=Rev.0.1b11"></script>
 </body>
 </html>
