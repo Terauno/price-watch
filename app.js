@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b11';
+const APP_VER = 'Rev.0.1b13';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -315,12 +315,13 @@ function locate(manual) {
 $('#geoBtn').onclick = () => locate(true);
 
 // ---------- AI（Gemini）
-const CFG0 = {still: 300, gap: 2500, auto: 2000, rcWait: 1500, res: 1400};
+const CFG0 = {still: 300, gap: 2500, auto: 2000, rcWait: 1500, res: 1200};
 D.cfg = {...CFG0, ...(D.cfg || {})};
 if ((D.cfgVer || 0) < 2) { if (D.cfg.still === 500) D.cfg.still = 300; if (D.cfg.res === 1000) D.cfg.res = 1400; D.cfgVer = 2; }   // 既定値の変更を反映
+if (D.cfgVer < 3) { if (D.cfg.res === 1400) D.cfg.res = 1200; D.cfgVer = 3; }   // b12：送信量を減らして判定を速く
 D.ai = Object.assign({fast: {model: '', think: 'minimal'}, deep: {model: '', think: 'low'}}, D.ai || {});
 if (D.model && !D.ai.fast.model) D.ai.fast.model = D.model;   // 旧設定からの引き継ぎ
-let LAST_MS = 0;
+let LAST_MS = 0, LAST_INFO = null, LAST_USE = null;
 // 無料枠の管理：日次の回数はアメリカ太平洋時間の0時（日本時間17時前後）にリセット
 const pacDay = () => new Date().toLocaleDateString('en-CA', {timeZone: 'America/Los_Angeles'});
 D.usage = D.usage?.day === pacDay() ? D.usage : {day: pacDay(), n: {}};
@@ -357,6 +358,7 @@ async function callModel(model, parts, think) {
     }
     const e = new Error(`[${res.status}] ${j.error?.status || ''} ${msg}`.trim()); e.status = res.status; e.body = msg; throw e;
   }
+  LAST_USE = j.usageMetadata || null;
   const c = j.candidates?.[0];
   const t = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!t) throw new Error(`応答が空（${c?.finishReason || j.promptFeedback?.blockReason || '理由不明'}）`);
@@ -365,7 +367,7 @@ async function callModel(model, parts, think) {
 async function gemini(prompt, blob, kind = 'fast') {
   if (!D.key) throw new Error('設定でGeminiのAPIキーを登録');
   if (!D.ai[kind].model) await pickModel();
-  const blobs = (Array.isArray(blob) ? blob : [blob]).filter(Boolean);
+  const blobs = (Array.isArray(blob) ? blob : [blob]).filter(Boolean), kb = Math.round(blobs.reduce((a, b) => a + b.size, 0) / 1024);
   const b64s = await Promise.all(blobs.map(b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); })));
   const parts = [{text: prompt}, ...b64s.map(d => ({inline_data: {mime_type: 'image/jpeg', data: d}}))];
   const main = D.ai[kind].model, other = D.ai[kind === 'fast' ? 'deep' : 'fast'].model;
@@ -378,6 +380,7 @@ async function gemini(prompt, blob, kind = 'fast') {
     try {
       const t = await callModel(m, parts, m === main ? D.ai[kind].think : 'auto');
       LAST_MS = performance.now() - t0;
+      LAST_INFO = {kb, model: m, inTok: LAST_USE?.promptTokenCount, outTok: LAST_USE?.candidatesTokenCount, thTok: LAST_USE?.thoughtsTokenCount || 0};
       try { return JSON.parse(t.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1')); }
       catch (e) { throw new Error('応答を解釈できない：' + t.slice(0, 80)); }
     } catch (e) {
@@ -387,7 +390,9 @@ async function gemini(prompt, blob, kind = 'fast') {
   }
   throw new Error(last.message + (tried.length > 1 ? `（試したモデル：${tried.join('、')}）` : `（モデル：${tried[0]}）`));
 }
-const secs = () => LAST_MS ? `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒）` : '';
+const secs = () => !LAST_MS ? '' : `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒${LAST_INFO ? `・送信${LAST_INFO.kb}KB・入力${LAST_INFO.inTok ?? '?'}／出力${LAST_INFO.outTok ?? '?'}${LAST_INFO.thTok ? '／思考' + LAST_INFO.thTok : ''}トークン` : ''}）`;
+// 読み取り画面を開いた時点で通信路を作っておく（最初の判定の待ち時間を減らす）
+function warmUp() { if (!D.key) return; fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {headers: {'x-goog-api-key': D.key}}).catch(() => {}); }
 const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
 function bestOf(ms, re) { return ms.filter(n => re.test(n) && !/preview|exp/.test(n)).sort((a, b) => ver(b) - ver(a))[0]; }
 // モデル一覧の取得と、新モデルへの追随
@@ -636,7 +641,7 @@ function camOn() {
 }
 function resetSession(reason) {
   camOn();
-  H.sid++; H.calls = 0; H.frames = []; H.shelfRes = null; H.adding = false; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
+  H.sid++; H.calls = 0; H.frames = []; H.shelfRes = null; H.adding = false; H.acc = null; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
   clearTimeout(H.autoT); H.autoT = null;
   $('#hvSheet').innerHTML = ''; chips();
   setMsg((reason ? reason + '。' : '') + (H.shelf ? '棚まとめ：比べたい棚の段全体を映して止める' : '棚札・商品・バーコードを画面の中央に映して止める'));
@@ -644,7 +649,15 @@ function resetSession(reason) {
 async function tick() {
   if (H.busy) return; H.busy = true;
   try {
-    const v = $('#hvVideo'), g = grab(v); if (!g) return;
+    const v = $('#hvVideo');
+    // AI判定中は映像を流したまま解析を止める（余分な取り込み・AI呼び出しを防ぎ、発熱を抑える）。
+    // バーコードだけは、端末内蔵の読み取り機能があれば軽いので続ける（判定中に商品が決まれば早く確定できる）
+    if (H.pending && !H.shelf && !H.adding) {
+      $('#hvState').textContent = 'AI判定中…';
+      if (H.bd && !H.jan && grab(v)) { const code = await detectCode(); if (code && /^(\d{8}|\d{13})$/.test(code) && code !== H.doneJan) { H.jan = code; H.janPid = (allProducts().find(p => p.jan === code) || {}).id || null; navigator.vibrate?.(40); chips(); } }
+      return;
+    }
+    const g = grab(v); if (!g) return;
     const now = Date.now();
     if (H.shelf) { shelfTick(g, now); return; }
     if (H.adding) { addTick(g, now); return; }
@@ -691,10 +704,49 @@ async function receiptFromHover(auto) {
   closeHover(); readReceipt(blob);
 }
 async function capture(g, now, force) {
-  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .85));
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .75));
   H.frames.push({g, blob}); if (H.frames.length > 3) H.frames.shift();
   H.lastEvidence = now; H.stableSince = 0; H.sceneSince = now; navigator.vibrate?.(20);
   setMsg(`取り込み ${H.frames.length}枚目。AIで確認します`); ask(force);
+}
+// 短い項目名で答えさせ（AIが書く量を減らす）、アプリ側で元の名前に戻す
+const HV_KEYS = {rc: 'is_receipt', tg: 'has_price_tag', pd: 'has_product', t: 'tag_name', n: 'name', g: 'generic', mk: 'maker', br: 'brand', v: 'variant', f: 'form', j: 'jan', pb: 'pb', px: 'price_ex', pi: 'price_in', tr: 'tax_rate', pt: 'price_type', q: 'total_qty', u: 'qty_unit', pe: 'period'};
+const HV_PROMPT = `画像はスーパーの店頭で写した1枚（棚札・商品パッケージ・レシートのいずれか）。次のJSONだけを返す。キーは下の短縮名のまま。分からない値はnull。
+{"rc":レシート（購入明細）ならtrue,"tg":棚札（値札）が写っていればtrue,"pd":商品パッケージが写っていればtrue,"t":棚札の商品名（印字のまま）,"n":商品名（銘柄・容量を含む）,"g":一般的な品目名（例：パックごはん、牛乳）,"mk":メーカー,"br":ブランド・シリーズ（例：アタックZERO）,"v":種類・味・香り・用途（例：部屋干し、中濃）,"f":"本体","つめかえ","個包装","その他"のいずれか,"j":印字されたJAN（数字）,"pb":PB品（トップバリュ、みなさまのお墨付き、セブンプレミアム等のストアブランド）ならtrue,"px":本体価格（税抜）,"pi":税込価格,"tr":税率（8か10）,"pt":"通常"か"特売"（赤POP・特価・本日限り・割引・二重価格表示なら特売）,"q":総内容量の数値（200g×6なら1200。増量分も含める）,"u":"g","ml","個","枚","m","食"など（トイレットペーパー等はロール数でなく総長さm）,"pe":特売期間}
+棚札が複数写っていれば画像の中央に最も近いもの。`;
+const expandHv = r => { const o = {}; for (const k in HV_KEYS) if (r[k] !== undefined && r[k] !== '') o[HV_KEYS[k]] = r[k]; return o; };
+// 文字の近さ（2文字ずつの一致度。0〜1）
+function dice(a, b) {
+  a = normTag(a); b = normTag(b); if (!a || !b) return 0; if (a === b) return 1;
+  const bg = s => { const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const k = s.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const A = bg(a), B = bg(b); let x = 0; for (const [k, c] of A) x += Math.min(c, B.get(k) || 0);
+  return 2 * x / Math.max(1, (a.length - 1) + (b.length - 1));
+}
+// 商品の候補をアプリ側で出す：過去の記録（JAN・同じ品）＞品目名の一致＞名前の近さ
+function localCands(j) {
+  const pm = pmap(), out = {}, put = (id, sc) => { id = mergedTo(id); if (pm[id] && !pm[id].hidden && (out[id] || 0) < sc) out[id] = sc; };
+  const ik = itemKey(j), jan = j.jan && String(j.jan).replace(/\D/g, '');
+  for (const r of allRecs()) { if (jan && r.jan === jan) put(r.pid, 1); else if ((j.brand || j.maker) && j.total_qty && itemKey(r) === ik) put(r.pid, .97); }
+  const nm = normTag(j.name), gn = normTag(j.generic);
+  for (const p of allProducts()) {
+    const pn = normTag(p.n); let sc = Math.max(dice(p.n, j.generic), dice(p.n, j.name) * .9);
+    if (gn && pn === gn) sc = Math.max(sc, .95); else if (pn.length >= 2 && (nm.includes(pn) || gn.includes(pn))) sc = Math.max(sc, .88);
+    if (sc >= .45) put(p.id, Math.min(.96, Math.round(sc * 100) / 100));   // 名前だけの一致は「過去の記録」(.97以上)より下
+  }
+  return Object.entries(out).map(([id, score]) => ({id, score})).sort((a, b) => b.score - a.score).slice(0, 3);
+}
+// 1枚ずつ読んだ結果を、同じ商品の情報として積み上げる（価格は棚札が写った最新の結果を優先）
+function conflictHv(a, b) {
+  if (a.jan && b.jan && String(a.jan) !== String(b.jan)) return true;
+  if (a.tag_name && b.tag_name && dice(a.tag_name, b.tag_name) < .4) return true;
+  if (a.brand && b.brand && dice(a.brand, b.brand) < .3) return true;
+  return false;
+}
+function mergeHv(a, b) {
+  const o = {...a};
+  for (const k in b) { if (b[k] == null) continue; if (o[k] == null || o[k] === false) o[k] = b[k]; }
+  if (b.has_price_tag) for (const k of ['price_ex', 'price_in', 'tax_rate', 'price_type', 'period', 'tag_name']) if (b[k] != null) o[k] = b[k];
+  return o;
 }
 async function ask(force) {
   if (H.pending) { H.again = true; return; }
@@ -704,23 +756,21 @@ async function ask(force) {
     const wait = force ? 0 : Math.max(0, H.lastCall + D.cfg.gap - Date.now()); if (wait) await new Promise(r => setTimeout(r, wait));
     if (sid !== H.sid || !H.frames.length) return;
     H.lastCall = Date.now(); H.calls = (H.calls || 0) + 1; setMsg('AIで確認中…');
-    const n = H.frames.length;
-    const j = await gemini(`画像はスーパーの店頭で、同じ1商品について撮った${n}枚（棚札・商品パッケージ・その両方のいずれか）。次のJSONだけを返す。
-{"is_receipt":画像がレシート（購入明細）ならtrue,"same_item":全画像が同じ商品ならtrue（明らかに別の商品が混ざっていればfalse）,"has_price_tag":棚札（値札）が写っていればtrue,"has_product":商品パッケージが写っていればtrue,"tag_name":棚札に印字された商品名をそのまま（なければnull）,"name":商品名（銘柄・容量を含む）,"generic":一般的な品目名（例：パックごはん、牛乳）,${ID_HINT},"pb":${PB_HINT},"price_ex":本体価格（税抜。棚札から読む。なければnull）,"price_in":税込価格（なければnull）,"tax_rate":8か10（両方の価格から分かれば。不明ならnull）,"price_type":"通常"または"特売"(赤POP・特価・本日限り・割引・二重価格表示なら特売),"regular_price":通常価格の表示があれば数値またはnull,"total_qty":総内容量の数値（例：200g×6なら1200。増量分も含める。棚札とパッケージから読む）,"qty_unit":"g","ml","個","枚","m","食"など（トイレットペーパー・ラップ等はロール数でなく総長さm）,"period":特売期間またはnull,"candidates":[{"id":下の商品一覧のID,"score":0〜1の一致度}]}
-candidatesは一致度の高い順に最大3件。商品一覧は比較グループ（品目）なので、容量・銘柄・PB違いでも同じ品目なら一致とする。該当なしなら空配列。
-棚札が複数写っていれば画像の中央に最も近いものを使う。${H.jan ? `\nバーコード：${H.jan}${H.janPid ? `（商品一覧の ${H.janPid} に登録済み）` : '（未登録）'}` : ''}
-商品一覧:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`, H.frames.map(f => f.blob));
+    const fr = H.frames[H.frames.length - 1];
+    const j = expandHv(await gemini(HV_PROMPT, fr.blob));
     if (sid !== H.sid) return;
     if (j.is_receipt) { await receiptFromHover(true); return; }
-    if (j.same_item === false && H.frames.length > 1) { const last = H.frames[H.frames.length - 1]; resetSession('別の商品を検出'); H.frames = [last]; H.lastEvidence = Date.now(); H.again = true; return; }
+    if (H.acc && conflictHv(H.acc, j)) { resetSession('別の商品を検出'); H.frames = [fr]; H.acc = j; H.lastEvidence = Date.now(); }
+    else H.acc = H.acc ? mergeHv(H.acc, j) : j;
+    const a = {...H.acc}; if (H.jan && !a.jan) a.jan = H.jan;
+    a.candidates = localCands(a);
     H.tag = H.tag || !!j.has_price_tag; H.prod = H.prod || !!j.has_product; chips();
-    if (!j.has_price_tag) {
+    if (!a.has_price_tag) {
       if (H.result && exOf(H.result.j) != null) return;                  // 価格が読めている結果は残す
-      if (!(j.has_product || (j.candidates || []).length || H.jan)) { setMsg('棚札（値札）も映して止める' + secs()); return; }
-      resolveHv(j); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
+      if (!(a.has_product || a.candidates.length || H.jan)) { setMsg('棚札（値札）も映して止める' + secs()); return; }
+      resolveHv(a); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
     }
-    resolveHv(j);
+    resolveHv(a);
   } catch (e) { if (sid === H.sid) setMsg('読み取りエラー：' + e.message); }
   finally { H.pending = false; if (H.again && sid === H.sid) ask(); }
 }
@@ -729,7 +779,7 @@ function resolveHv(j) {
   const al = (D.alias[D.store] || {})[normTag(j.tag_name)];
   if (!pid && al && pm[al]) { pid = mergedTo(al); how = 'この店の棚札表記'; }
   const cands = (j.candidates || []).filter(c => pm[c.id]).sort((a, b) => b.score - a.score);
-  if (!pid && cands[0] && cands[0].score >= .85 && !(cands[1] && cands[1].score >= .75)) { pid = cands[0].id; how = 'AI判定'; }
+  if (!pid && cands[0] && cands[0].score >= .85 && !(cands[1] && cands[1].score >= .75)) { pid = cands[0].id; how = cands[0].score >= .97 ? '過去の記録' : '名前の一致'; }
   const typed = Number($('#hvEx')?.value); if (exOf(j) == null && typed) j.price_ex = typed;
   H.result = {j, pid, how, cands}; setMsg('内容を確認して確定' + secs());
   renderHv(); maybeAuto();
@@ -768,7 +818,7 @@ function renderHv() {
   $('#hvReset').onclick = () => { H.doneThumb = null; H.doneJan = null; resetSession(''); };
 }
 function maybeAuto() {
-  const r = H.result; if (!D.autoConfirm || !r?.pid || !['バーコード', 'この店の棚札表記'].includes(r.how)) return;
+  const r = H.result; if (!D.autoConfirm || !r?.pid || !['バーコード', 'この店の棚札表記', '過去の記録'].includes(r.how)) return;
   const prev = latest()[r.pid + '|' + D.store];
   if (!prev || prev.price == null || exOf(r.j, pmap()[r.pid]?.c) !== prev.price) return;
   let n = (D.cfg.auto / 1000).toFixed(1); $('#hvAutoMsg').textContent = `前回と同額。${n}秒後に自動で記録（画面に触れると取消）`;
@@ -942,7 +992,7 @@ $('#hoverBtn').onclick = async () => {
     H.bd = null; H.zx = null;
     try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('ean_13')) H.bd = new BarcodeDetector({formats: ['ean_13', 'ean_8']}); } catch (e) {}
     if (!H.bd && window.ZXing) { const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8]); H.zx = new ZXing.MultiFormatReader(); H.zx.setHints(hints); }
-    await startCam(); resetSession('');
+    warmUp(); await startCam(); resetSession('');
   } catch (e) { closeHover(); flash('#scanStatus', 'カメラを起動できない：' + (e.name === 'NotAllowedError' ? 'カメラの使用が許可されていない（ブラウザのサイト設定で許可）' : e.message)); }
 };
 function closeHover() {
