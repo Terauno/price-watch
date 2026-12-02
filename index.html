@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151515">
-<meta name="pw-version" content="Rev.0.1b13">
+<meta name="pw-version" content="Rev.0.1b14">
 <title>価格ウォッチ</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -92,6 +92,8 @@ dialog::backdrop{background:#0008}
 #hover.shelf #hvAim{border-color:#4aa3ff!important}
 #hover.shelf #hvRc{display:none}
 #hvSheet .chip[aria-pressed=true],#scanResult .chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#inputCard.locked #hoverBtn,#inputCard.locked .btn,#inputCard.locked #manualBtn{opacity:.35;filter:grayscale(1)}
+#storeGate b{color:var(--ok)}
 #bkNag{display:none;margin:8px 0;padding:10px 12px;border:2px solid var(--red);border-radius:10px;font-size:14px}
 #bkNag.on{display:block}
 .chip.add{border-style:dashed}
@@ -129,18 +131,21 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
   </div>
 
   <section class="view on" id="v-shop">
-    <h2>いまの店</h2>
+    <h2>① いまの店を選ぶ</h2>
     <div class="status" id="geoStatus"></div>
     <div class="chips" id="storeChips"></div>
     <div class="row"><button id="geoBtn">現在地で店舗を判定</button></div>
+    <div id="storeGate" style="margin-top:6px"></div>
     <div id="bkNag"></div>
 
-    <div class="card">
+    <div class="card" id="inputCard">
+      <h2 style="margin-top:0">② 記録する</h2>
+      <div id="lockMsg" style="margin-bottom:8px;color:var(--red)"></div>
       <button id="hoverBtn" class="primary big" style="margin-bottom:8px">かざして読み取り</button>
 
       <div class="row" style="margin-top:8px"><span class="btn" style="min-height:52px">写真から読み込む<input id="photoIn" type="file" accept="image/*"></span><button id="manualBtn" style="min-height:52px">手入力で記録</button></div>
       <div class="muted" style="margin-top:6px">写真から読み込む：レシートか棚札かをAIが見分けて振り分け。</div>
-      <div class="muted" style="margin-top:8px">画像は読み取り後すぐ破棄（端末にもサーバーにも残さない）。</div>
+      <div class="muted" style="margin-top:8px">画像はAIの読み取り後に破棄。確認用の小さな画像だけを端末内に残す（設定で切替）。</div>
       <div class="status" id="scanStatus"></div>
       <div id="scanResult"></div>
     </div>
@@ -291,6 +296,6 @@ details.card summary{cursor:pointer;min-height:44px;display:flex;align-items:cen
 <dialog id="dlg"><div class="dh"><b id="dlgTitle"></b><button id="dlgClose">閉じる</button></div><div class="db" id="dlgBody"></div></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="app.js?v=Rev.0.1b13"></script>
+<script src="app.js?v=Rev.0.1b14"></script>
 </body>
 </html>

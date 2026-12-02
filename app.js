@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b13';
+const APP_VER = 'Rev.0.1b14';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -211,7 +211,7 @@ function latestTier() {
     if (!o || r.fy > o.fy || (r.fy === o.fy && upr(r) < upr(o))) m[t] = r; }
   return m;
 }
-function saveObs(o) { D.obs.push({avail: '販売', ...o, date: TODAY, fy: CUR_FY, ts: o.ts || Date.now()}); save(); renderAll(); }
+function saveObs(o) { if (OK_STORE) OK_T = Date.now(); D.obs.push({avail: '販売', ...o, date: TODAY, fy: CUR_FY, ts: o.ts || Date.now()}); save(); renderAll(); }
 let SCAN_BLOB = null;   // 写真から読み取った画像（記録時に縮小して残す）
 // 区分の選択肢（取扱なし＝その店で見当たらない・扱っていない）
 const typeOpts = t => ['通常', '特売', '取扱なし'].map(x => `<option ${x === (t === '特売' || t === '取扱なし' ? t : '通常') ? 'selected' : ''}>${x}</option>`).join('');
@@ -241,8 +241,31 @@ function addStore(n) {
 }
 function regGeo(sid, here) { D.geo[sid] = {lat: here.lat, lng: here.lng, r: 100}; flash('#geoStatus', `${sname(sid)}の位置を登録。次回から自動選択`); }
 
-function renderStores(nearIds = []) {
-  $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store}">${esc(s.n)}</button>`).join('') + '<button class="chip add" id="addStoreChip">＋新しい店</button>';
+// ---------- 店の選択を先に済ませる（前回の店のまま記録してしまう事故を防ぐ）
+// 起動のたびに店は未選択から始まる。選んでから2時間、記録するたびに延長。30分以上アプリを離れたら選び直し
+let OK_STORE = null, OK_T = 0, HID_T = 0;
+const storeOK = () => !!D.store && OK_STORE === D.store && Date.now() - OK_T < 2 * 36e5;
+function okStore(sid) { OK_STORE = sid; OK_T = Date.now(); }
+function renderGate() {
+  const ok = storeOK();
+  $('#inputCard').classList.toggle('locked', !ok);
+  $('#lockMsg').innerHTML = ok ? '' : '<b>先に①で「いまの店」を選ぶ。</b>選ぶまで記録・AI読み取りは使えない';
+  $('#storeGate').innerHTML = ok ? `選択中：<b>${esc(sname(D.store))}</b>（${hhmm(OK_T)}から）` : '';
+}
+function needStore() {
+  if (storeOK()) return false;
+  if (D.store && OK_STORE !== D.store) D.store = null;
+  renderStores(); renderGate(); flash('#geoStatus', '先に「いまの店」を選ぶ');
+  $('#storeChips').scrollIntoView({behavior: 'smooth', block: 'center'}); return true;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { HID_T = Date.now(); return; }
+  if (HID_T && Date.now() - HID_T > 30 * 60000) { OK_STORE = null; D.store = null; renderStores(); renderQuick(); renderGate(); flash('#geoStatus', '時間が空いたので、店を選び直す'); }
+});
+setInterval(() => { if (!storeOK() && OK_STORE) { OK_STORE = null; D.store = null; renderStores(); renderQuick(); renderGate(); } }, 60000);
+
+function renderStores(nearIds = storeOK() ? [] : geoSuggest) {   // 未選択の間はGPSの提案（緑枠）を出し続ける
+  $('#storeChips').innerHTML = S.map(s => `<button class="chip ${nearIds.includes(s.id) ? 'near' : ''}" data-s="${esc(s.id)}" aria-pressed="${s.id === D.store && storeOK()}">${esc(s.n)}</button>`).join('') + '<button class="chip add" id="addStoreChip">＋新しい店</button>';
   $('#flyerStore').innerHTML = '<option value="">（AIに判定させる）</option>' + S.map(s => `<option value="${esc(s.id)}">${esc(s.n)}</option>`).join('');
   $('#geoList').innerHTML = S.map(s => { const g = D.geo[s.id]; return `<div class="prod" data-sid="${esc(s.id)}" style="align-items:center;flex-wrap:wrap"><span class="hd" data-sdrag aria-label="並べ替え">≡</span><div style="flex:1">${esc(s.n)}<div class="muted">${g ? `位置：登録済み（半径${g.r}m）` : '位置：未登録'}</div></div><div class="row" style="flex:0 1 auto;margin:0"><button data-sren="${esc(s.id)}">名前</button>${g ? `<button data-ungeo="${esc(s.id)}">位置を解除</button>` : ''}<button data-shide="${esc(s.id)}">非表示</button></div></div>`; }).join('');
   const hid = SALL.filter(s => D.storex[s.id]?.hidden);
@@ -251,7 +274,7 @@ function renderStores(nearIds = []) {
 $('#storeChips').addEventListener('click', e => {
   if (e.target.closest('#addStoreChip')) {
     const n = prompt('新しい店の名前（例：西友 大船店）'); const id = addStore(n); if (!id) return;
-    D.store = id; const here = geoFresh() ? geoPending : null; geoPending = null; geoSuggest = [];
+    D.store = id; okStore(id); const here = geoFresh() ? geoPending : null; geoPending = null; geoSuggest = [];
     save(); renderStores(); renderQuick();
     if (here && confirm(`いまの場所を「${sname(id)}」の位置として登録する？（次回から自動選択）`)) { regGeo(id, here); save(); renderStores(); }
     else if (!here && confirm(`「${sname(id)}」を追加した。いまこの店にいるなら、現在地を店の位置として登録する？`)) {
@@ -260,7 +283,7 @@ $('#storeChips').addEventListener('click', e => {
     return;
   }
   const b = e.target.closest('[data-s]'); if (!b) return;
-  const sid = b.dataset.s; D.store = sid;
+  const sid = b.dataset.s; D.store = sid; okStore(sid);
   if (geoSuggest.length && !geoSuggest.includes(sid)) {
     // GPSの提案と違う店を選んだ：提案と覚えた場所は捨てる（位置は登録しない）
     geoPending = null; geoSuggest = []; flash('#geoStatus', `GPSの提案を取り消し、${sname(sid)}を選択`);
@@ -268,7 +291,7 @@ $('#storeChips').addEventListener('click', e => {
     const here = geoPending; geoPending = null;
     if (confirm(`いまの場所を「${sname(sid)}」の位置として登録する？（次回から自動選択）`)) regGeo(sid, here); else flash('#geoStatus', '位置は登録しなかった');
   } else { geoPending = null; geoSuggest = []; flash('#geoStatus', ''); }
-  save(); renderStores(); renderQuick();
+  save(); renderStores(); renderQuick(); renderGate();
 });
 // 設定画面で店の並び順を入れ替える（≡ を押さえて上下に動かす）
 {
@@ -307,7 +330,7 @@ function locate(manual) {
     const here = {lat: pos.coords.latitude, lng: pos.coords.longitude}, acc = Math.round(pos.coords.accuracy);
     const near = S.filter(s => D.geo[s.id]).map(s => ({s, d: dist(here, D.geo[s.id])})).filter(x => x.d <= D.geo[x.s.id].r + Math.min(acc, 150)).sort((a, b) => a.d - b.d);
     geoPending = null; geoSuggest = near.map(x => x.s.id);
-    if (near.length === 1) { D.store = near[0].s.id; save(); renderStores([D.store]); renderQuick(); flash('#geoStatus', `${near[0].s.n}と判定（約${Math.round(near[0].d)}m、精度±${acc}m）。違う店なら選び直す`); }
+    if (near.length === 1) { renderStores(geoSuggest); flash('#geoStatus', `${near[0].s.n}と判定（約${Math.round(near[0].d)}m、精度±${acc}m）。この店でよければ緑枠の店をタップして開始`); }
     else if (near.length > 1) { renderStores(geoSuggest); flash('#geoStatus', `近くに${near.length}店舗（緑枠）。どちらか選択`); }
     else { geoPending = {...here, t: Date.now()}; renderStores(); flash('#geoStatus', `登録済みの店が近くにない（精度±${acc}m）。いまいる店を選ぶか「＋新しい店」で追加すると、この場所を登録できる（3分以内）`); }
   }, err => flash('#geoStatus', '位置情報を取得できない：' + (err.code === 1 ? '許可が必要（ブラウザの設定で位置情報を許可）' : err.message)), {enableHighAccuracy: true, timeout: 15000, maximumAge: 30000});
@@ -519,7 +542,8 @@ async function shrink(file, max = 1600) {
 
 // ---------- 棚札
 // 写真から読み込む：レシートか棚札かをAIが見分けて振り分ける（1回の送信で両方に対応）
-$('#photoIn').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; readPhoto(f); });
+$('#photoIn').addEventListener('click', e => { if (needStore()) e.preventDefault(); });
+$('#photoIn').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (needStore()) return; readPhoto(f); });
 async function readPhoto(f) {
   if (!f) return;
   flash('#scanStatus', '写真を読み取り中…'); $('#scanResult').innerHTML = '';
@@ -585,7 +609,7 @@ function manual(pid) {
   $('#scanResult').scrollIntoView({behavior: 'smooth', block: 'start'});
   setTimeout(() => $('#spEx')?.focus(), 400);
 }
-$('#manualBtn').onclick = () => manual('');
+$('#manualBtn').onclick = () => { if (!needStore()) manual(''); };
 
 // ---------- かざして読み取り
 const H = {doneThumb: null, doneJan: null, sid: 0, frames: [], jan: null, janPid: null, lastThumb: null, stableSince: 0, lastEvidence: 0, pending: false, again: false, lastCall: 0, result: null, tag: false, prod: false, autoT: null, bd: null, zx: null, stream: null, timer: null, busy: false};
@@ -984,6 +1008,7 @@ function renderShelf() {
   };
 }
 $('#hoverBtn').onclick = async () => {
+  if (needStore()) return;
   if (!D.store) { flash('#scanStatus', '先に「いまの店」を選択'); scrollTo(0, 0); return; }
   if (!navigator.mediaDevices?.getUserMedia) { flash('#scanStatus', 'このブラウザではカメラを使えない'); return; }
   $('#hvAim').classList.remove('rc'); applyHand(); $('#hover').classList.add('on'); $('#hvStore').textContent = sname(D.store); $('#hvAuto').checked = !!D.autoConfirm;
@@ -1032,7 +1057,15 @@ for (const id of ['hvShot', 'hvRc']) {
   b.addEventListener('contextmenu', e => e.preventDefault());
 }
 $('#hvRc').onclick = () => { if (BTN_MOVED) return; receiptFromHover(false); };
-$('#hvShot').onclick = async () => { if (BTN_MOVED) return; if (H.shelf) { shelfRead(); return; } const g = grab($('#hvVideo')); if (g) { H.doneThumb = null; H.doneJan = null; H.calls = Math.min(H.calls || 0, 3); await capture(g, Date.now(), true); } };
+// 「今すぐAI判定」：押した瞬間の映像1枚だけで、待ち時間なしに判定する（判定中・取り込み済みの分は捨てる）
+async function shootNow() {
+  const g = grab($('#hvVideo')); if (!g) return;
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .75));
+  H.sid++; H.pending = false; H.again = false; H.acc = null; H.result = null; H.doneThumb = null; H.doneJan = null; clearTimeout(H.autoT);
+  H.frames = [{g, blob}]; H.calls = 0; H.lastCall = 0; H.lastThumb = g; H.stableSince = 0; H.sceneSince = Date.now(); H.lastEvidence = Date.now();
+  navigator.vibrate?.(30); renderHv(); setMsg('押した瞬間の画像でAI判定中…'); ask(true);
+}
+$('#hvShot').onclick = () => { if (BTN_MOVED) return; if (H.shelf) { shelfRead(); return; } shootNow(); };
 $('#hvAuto').onchange = e => { D.autoConfirm = e.target.checked; save(); $('#autoSet').checked = D.autoConfirm; };
 $('#autoSet').onchange = e => { D.autoConfirm = e.target.checked; save(); };
 $('#autoSet').checked = !!D.autoConfirm;
@@ -1124,13 +1157,14 @@ function renderReceipt() {
 // ---------- 簡易確認リスト
 function renderQuick() {
   const q = $('#q').value.trim(), L = latest();
-  if (!D.store) { $('#quickList').innerHTML = '<div class="muted">先に「いまの店」を選択</div>'; return; }
+  if (!storeOK()) { $('#quickList').innerHTML = '<div class="muted">先に①で「いまの店」を選ぶ</div>'; return; }
   const ps = allProducts().filter(p => !q || p.n.includes(q)).map(p => ({p, r: L[p.id + '|' + D.store]})).filter(x => q || x.r)
     .sort((a, b) => (b.r?.carried ? 1 : 0) - (a.r?.carried ? 1 : 0)).slice(0, q ? 40 : 25);
   $('#quickList').innerHTML = ps.length ? ps.map(({p, r}) => `<div class="prod"><div><a href="#" data-p="${esc(p.id)}">${esc(p.n)}</a><div class="muted">${r ? `${r.fy}年度 ${r.carried ? '<span class="pill old">前年流用</span>' : r.date ? `<span class="pill ok">${esc(r.date)}確認</span>` : ''} ${r.type === '特売' ? '<span class="pill sale">特売</span>' : ''}` : 'この店の記録なし'}</div></div><div class="p">${r && r.price != null ? yen(r.price) + '円<small class="muted">税抜</small>' + (r.qty && r.qty !== 1 ? `<div class="muted" style="font-size:12px">@${yen(up1(r.price / r.qty))}/${esc(p.u)}</div>` : '') : (r ? esc(r.avail) : '—')}<br>${r && r.price != null && !(r.date === TODAY) ? `<button class="primary" data-same="${esc(p.id)}" style="min-height:36px;margin-top:4px;font-size:13px">同額で確認</button>` : ''}<br><button data-man="${esc(p.id)}" style="min-height:36px;margin-top:4px;font-size:13px">価格入力</button></div></div>`).join('') : '<div class="muted">該当なし</div>';
 }
 $('#q').addEventListener('input', renderQuick);
 $('#quickList').addEventListener('click', e => {
+  if (e.target.closest('[data-same],[data-rec],button') && needStore()) return;
   const s = e.target.closest('[data-same]');
   if (s) { const id = s.dataset.same, r = latest()[id + '|' + D.store]; saveObs({pid: id, sid: D.store, price: r.price, type: '通常', qty: r.qty, qtyU: pmap()[id]?.u, amt: r.amt ?? null, amtU: r.amtU ?? null, pb: !!r.pb, brand: r.brand || '', item: r.item || '', src: '同額確認'}); return; }
   const m = e.target.closest('[data-man]'); if (m) { manual(m.dataset.man); return; }
@@ -1575,7 +1609,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v)); scrollTo(0, 0);
 });
 function renderAll() {
-  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats(); renderHiddenProds(); renderNag(); renderTax(); $('#rgUndo').hidden = !D.rgUndo; $('#thumbOn').checked = !D.thumbOff; renderThumbInfo();
+  renderStores(); renderQuick(); renderList(); renderSale(); renderNetCats(); renderHiddenProds(); renderNag(); renderTax(); renderGate(); $('#rgUndo').hidden = !D.rgUndo; $('#thumbOn').checked = !D.thumbOff; renderThumbInfo();
   $('#seedInfo').textContent = P.length ? `読み込み済み：店舗 ${SEED_S.length}・商品 ${P.length}・価格記録 ${R.length}件` : '未読み込み。配布された seed.json を選択';
   $('#state').textContent = `店頭記録 ${D.obs.length}件${D.key ? '' : '・AI未設定'}`;
 }
@@ -1583,6 +1617,7 @@ function renderAll() {
   if (D.seed) loadSeed(D.seed);
   else { try { const r = await fetch('seed.json'); if (r.ok) loadSeed(await r.json()); } catch (e) {} }
   if (!D.dataVer && !D.obs.length) D.dataVer = 9;   // 新規利用は換算不要
+  D.lastStore = D.store || D.lastStore; D.store = null;   // 起動時は店を未選択にする
   migrate9(); renderAll(); setTimeout(() => pruneThumbs().then(renderThumbInfo), 3000);
   if (!P.length) document.querySelector('nav button[data-v=set]').click();
   else if (Object.keys(D.geo).length) locate(false);
