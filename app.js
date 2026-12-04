@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b14';
+const APP_VER = 'Rev.0.1b15';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -359,18 +359,18 @@ function renderUsage() {
 }
 const NOTHINK = new Set();   // 考える量の指定を受け付けなかったモデル
 const KIND = {fast: '店頭（かざす・棚札）', deep: 'レシート・チラシ'};
-async function callModel(model, parts, think) {
+async function callModel(model, parts, think, signal) {
   const gen = {responseMimeType: 'application/json'};
   if (think && think !== 'auto' && !NOTHINK.has(model)) gen.thinkingConfig = {thinkingLevel: think};
   countUse(model);
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': D.key},
-    body: JSON.stringify({contents: [{role: 'user', parts}], generationConfig: gen})
+    body: JSON.stringify({contents: [{role: 'user', parts}], generationConfig: gen}), signal
   });
   let j = {}; try { j = await res.json(); } catch (e) {}
   if (!res.ok) {
     // 考える量の指定に非対応のモデルは、指定を外してやり直す
-    if (res.status === 400 && gen.thinkingConfig && /think/i.test(j.error?.message || '')) { NOTHINK.add(model); return callModel(model, parts, 'auto'); }
+    if (res.status === 400 && gen.thinkingConfig && /think/i.test(j.error?.message || '')) { NOTHINK.add(model); return callModel(model, parts, 'auto', signal); }
     const msg = j.error?.message || '';
     if (res.status === 429) {
       const r = msg.match(/retry in\s*(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i), ms = r ? ((+r[1] || 0) * 3600 + (+r[2] || 0) * 60 + (+r[3] || 0)) * 1000 : 60000;
@@ -387,7 +387,7 @@ async function callModel(model, parts, think) {
   if (!t) throw new Error(`応答が空（${c?.finishReason || j.promptFeedback?.blockReason || '理由不明'}）`);
   return t;
 }
-async function gemini(prompt, blob, kind = 'fast') {
+async function gemini(prompt, blob, kind = 'fast', opt = {}) {
   if (!D.key) throw new Error('設定でGeminiのAPIキーを登録');
   if (!D.ai[kind].model) await pickModel();
   const blobs = (Array.isArray(blob) ? blob : [blob]).filter(Boolean), kb = Math.round(blobs.reduce((a, b) => a + b.size, 0) / 1024);
@@ -401,19 +401,20 @@ async function gemini(prompt, blob, kind = 'fast') {
   for (const m of cands) {
     const t0 = performance.now();
     try {
-      const t = await callModel(m, parts, m === main ? D.ai[kind].think : 'auto');
+      const t = await callModel(m, parts, m === main ? D.ai[kind].think : 'auto', opt.signal);
       LAST_MS = performance.now() - t0;
-      LAST_INFO = {kb, model: m, inTok: LAST_USE?.promptTokenCount, outTok: LAST_USE?.candidatesTokenCount, thTok: LAST_USE?.thoughtsTokenCount || 0};
+      LAST_INFO = {kb, model: m, alt: m !== main, inTok: LAST_USE?.promptTokenCount, outTok: LAST_USE?.candidatesTokenCount, thTok: LAST_USE?.thoughtsTokenCount || 0};
       try { return JSON.parse(t.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1')); }
       catch (e) { throw new Error('応答を解釈できない：' + t.slice(0, 80)); }
     } catch (e) {
+      if (e.name === 'AbortError') throw e;   // 取り消した問い合わせは別モデルで再試行しない
       last = e; tried.push(m);
       if (!(e.status === 404 || e.status === 429 || e.status === 503 || (e.status === 400 && /model|support|deprecat|not found/i.test(e.body)))) break;
     }
   }
   throw new Error(last.message + (tried.length > 1 ? `（試したモデル：${tried.join('、')}）` : `（モデル：${tried[0]}）`));
 }
-const secs = () => !LAST_MS ? '' : `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒${LAST_INFO ? `・送信${LAST_INFO.kb}KB・入力${LAST_INFO.inTok ?? '?'}／出力${LAST_INFO.outTok ?? '?'}${LAST_INFO.thTok ? '／思考' + LAST_INFO.thTok : ''}トークン` : ''}）`;
+const secs = () => !LAST_MS ? '' : `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒${LAST_INFO ? `・送信${LAST_INFO.kb}KB・入力${LAST_INFO.inTok ?? '?'}／出力${LAST_INFO.outTok ?? '?'}${LAST_INFO.thTok ? '／思考' + LAST_INFO.thTok : ''}トークン${LAST_INFO.alt ? `・代替モデル ${LAST_INFO.model}` : ''}` : ''}）`;
 // 読み取り画面を開いた時点で通信路を作っておく（最初の判定の待ち時間を減らす）
 function warmUp() { if (!D.key) return; fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {headers: {'x-goog-api-key': D.key}}).catch(() => {}); }
 const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
@@ -775,13 +776,14 @@ function mergeHv(a, b) {
 async function ask(force) {
   if (H.pending) { H.again = true; return; }
   H.pending = true; H.again = false;
-  const sid = H.sid;
+  const sid = H.sid, my = H.askId = (H.askId || 0) + 1;
+  H.ctrl = new AbortController();
   try {
     const wait = force ? 0 : Math.max(0, H.lastCall + D.cfg.gap - Date.now()); if (wait) await new Promise(r => setTimeout(r, wait));
     if (sid !== H.sid || !H.frames.length) return;
     H.lastCall = Date.now(); H.calls = (H.calls || 0) + 1; setMsg('AIで確認中…');
     const fr = H.frames[H.frames.length - 1];
-    const j = expandHv(await gemini(HV_PROMPT, fr.blob));
+    const j = expandHv(await gemini(HV_PROMPT, fr.blob, 'fast', {signal: H.ctrl.signal}));
     if (sid !== H.sid) return;
     if (j.is_receipt) { await receiptFromHover(true); return; }
     if (H.acc && conflictHv(H.acc, j)) { resetSession('別の商品を検出'); H.frames = [fr]; H.acc = j; H.lastEvidence = Date.now(); }
@@ -795,8 +797,8 @@ async function ask(force) {
       resolveHv(a); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
     }
     resolveHv(a);
-  } catch (e) { if (sid === H.sid) setMsg('読み取りエラー：' + e.message); }
-  finally { H.pending = false; if (H.again && sid === H.sid) ask(); }
+  } catch (e) { if (e.name !== 'AbortError' && sid === H.sid) setMsg('読み取りエラー：' + e.message); }
+  finally { if (my === H.askId) { H.pending = false; if (H.again && sid === H.sid) ask(); } }   // 取り消された古い問い合わせは後始末しない
 }
 function resolveHv(j) {
   const pm = pmap(); let pid = H.janPid, how = pid ? 'バーコード' : '';
@@ -1023,7 +1025,7 @@ $('#hoverBtn').onclick = async () => {
 function closeHover() {
   clearInterval(H.timer); H.timer = null; clearTimeout(H.autoT);
   H.stream?.getTracks().forEach(t => t.stop()); H.stream = null; $('#hvVideo').srcObject = null;
-  H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on', 'confirm'); renderAll();
+  H.ctrl?.abort(); H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on', 'confirm'); renderAll();
 }
 $('#hvClose').onclick = closeHover;
 $('#hvShelfBtn').onclick = () => { H.shelf = !H.shelf; $('#hover').classList.toggle('shelf', H.shelf); $('#hvShelfBtn').setAttribute('aria-pressed', H.shelf); H.doneThumb = null; H.doneJan = null; resetSession(''); };
@@ -1061,6 +1063,7 @@ $('#hvRc').onclick = () => { if (BTN_MOVED) return; receiptFromHover(false); };
 async function shootNow() {
   const g = grab($('#hvVideo')); if (!g) return;
   const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .75));
+  H.ctrl?.abort(); H.askId = (H.askId || 0) + 1;   // 判定中の古い問い合わせは通信ごと取り消す（同時に2本走らせない）
   H.sid++; H.pending = false; H.again = false; H.acc = null; H.result = null; H.doneThumb = null; H.doneJan = null; clearTimeout(H.autoT);
   H.frames = [{g, blob}]; H.calls = 0; H.lastCall = 0; H.lastThumb = g; H.stableSince = 0; H.sceneSince = Date.now(); H.lastEvidence = Date.now();
   navigator.vibrate?.(30); renderHv(); setMsg('押した瞬間の画像でAI判定中…'); ask(true);
