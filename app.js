@@ -1,6 +1,6 @@
 'use strict';
 {
-const APP_VER = 'Rev.0.1b15';
+const APP_VER = 'Rev.0.1b18';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen = v => v == null || v === '' || isNaN(v) ? '—' : Number(v).toLocaleString('ja-JP', {maximumFractionDigits: 1});
@@ -206,9 +206,16 @@ function latest() {
 function latestTier() {
   const it = {}, rank = x => x.fy * 1e5 + (x.carried ? 0 : 5e4) + (x.date ? Number(x.date.replace(/-/g, '')) % 1e4 : 0);
   for (const r of allRecs()) { const k = r.pid + '|' + r.sid + '|' + (r.pb ? 'PB' : 'M') + '|' + itemKey(r), o = it[k]; if (!o || rank(r) >= rank(o)) it[k] = r; }
-  const m = {}, upr = r => r.price == null ? 1e12 : r.price / (r.qty || 1);
-  for (const k in it) { const r = it[k], t = k.split('|').slice(0, 3).join('|'), o = m[t];
-    if (!o || r.fy > o.fy || (r.fy === o.fy && upr(r) < upr(o))) m[t] = r; }
+  // 代表の決め方：最新年度 → 実測があれば前年流用は除外 → 最新の実測から90日以内の銘柄 → その中で単価が最も安いもの
+  const m = {}, gs = {}, upr = r => r.price == null ? 1e12 : r.price / (r.qty || 1);
+  for (const k in it) { const t = k.split('|').slice(0, 3).join('|'); (gs[t] ||= []).push(it[k]); }
+  for (const t in gs) {
+    const fy = Math.max(...gs[t].map(r => r.fy)); let c = gs[t].filter(r => r.fy === fy);
+    if (c.some(r => !r.carried)) c = c.filter(r => !r.carried);
+    const nd = c.map(r => r.date || '').sort().pop();
+    if (nd) { const lim = new Date(new Date(nd).getTime() - 90 * 864e5).toISOString().slice(0, 10); c = c.filter(r => !r.date || r.date >= lim); }
+    m[t] = c.reduce((a, b) => upr(b) < upr(a) ? b : a);
+  }
   return m;
 }
 function saveObs(o) { if (OK_STORE) OK_T = Date.now(); D.obs.push({avail: '販売', ...o, date: TODAY, fy: CUR_FY, ts: o.ts || Date.now()}); save(); renderAll(); }
@@ -405,7 +412,11 @@ async function gemini(prompt, blob, kind = 'fast', opt = {}) {
       LAST_MS = performance.now() - t0;
       LAST_INFO = {kb, model: m, alt: m !== main, inTok: LAST_USE?.promptTokenCount, outTok: LAST_USE?.candidatesTokenCount, thTok: LAST_USE?.thoughtsTokenCount || 0};
       try { return JSON.parse(t.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1')); }
-      catch (e) { throw new Error('応答を解釈できない：' + t.slice(0, 80)); }
+      catch (e) {
+        // 途中で切れた一覧は、読み終わっている品だけ拾う（棚まとめ用）
+        if (opt.salvage) { const objs = (t.match(/\{[^{}]*\}/g) || []).map(x => { try { return JSON.parse(x); } catch (e) { return null; } }).filter(Boolean); if (objs.length) return {i: objs, partial: true}; }
+        throw new Error('応答を解釈できない：' + t.slice(0, 80));
+      }
     } catch (e) {
       if (e.name === 'AbortError') throw e;   // 取り消した問い合わせは別モデルで再試行しない
       last = e; tried.push(m);
@@ -414,9 +425,10 @@ async function gemini(prompt, blob, kind = 'fast', opt = {}) {
   }
   throw new Error(last.message + (tried.length > 1 ? `（試したモデル：${tried.join('、')}）` : `（モデル：${tried[0]}）`));
 }
-const secs = () => !LAST_MS ? '' : `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒${LAST_INFO ? `・送信${LAST_INFO.kb}KB・入力${LAST_INFO.inTok ?? '?'}／出力${LAST_INFO.outTok ?? '?'}${LAST_INFO.thTok ? '／思考' + LAST_INFO.thTok : ''}トークン${LAST_INFO.alt ? `・代替モデル ${LAST_INFO.model}` : ''}` : ''}）`;
+const secs = () => !LAST_MS ? '' : `（AI応答 ${(LAST_MS / 1000).toFixed(1)}秒${LAST_INFO ? `・送信${LAST_INFO.kb}KB・入力${LAST_INFO.inTok ?? '?'}／出力${LAST_INFO.outTok ?? '?'}${LAST_INFO.thTok ? '／思考' + LAST_INFO.thTok : ''}トークン・${LAST_INFO.alt ? '代替モデル ' : ''}${LAST_INFO.model.replace(/^gemini-/, '')}${LAST_RTT != null ? `・通信往復${(LAST_RTT / 1000).toFixed(1)}秒` : ''}` : ''}）`;
 // 読み取り画面を開いた時点で通信路を作っておく（最初の判定の待ち時間を減らす）
-function warmUp() { if (!D.key) return; fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {headers: {'x-goog-api-key': D.key}}).catch(() => {}); }
+let LAST_RTT = null;
+function warmUp() { if (!D.key) return; const t0 = performance.now(); fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {headers: {'x-goog-api-key': D.key}}).then(() => { LAST_RTT = performance.now() - t0; }).catch(() => {}); }
 const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
 function bestOf(ms, re) { return ms.filter(n => re.test(n) && !/preview|exp/.test(n)).sort((a, b) => ver(b) - ver(a))[0]; }
 // モデル一覧の取得と、新モデルへの追随
@@ -642,7 +654,9 @@ async function detectCode() {
   } catch (e) {}
   return null;
 }
-const setMsg = t => { $('#hvMsg').textContent = t; };
+const setMsg = t => { $('#hvMsg').textContent = t; placeSnap(); };
+// 送った画像の表示は、案内文のすぐ下に置く（案内文が何行になっても重ならない）
+function placeSnap() { const s = $('#hvSnap'); if (!s || s.hidden) return; s.style.top = Math.round($('#hvMsg').getBoundingClientRect().bottom + 8) + 'px'; }
 function chips() {
   $('#cB').classList.toggle('lit', !!H.jan); $('#cT').classList.toggle('lit', H.tag); $('#cP').classList.toggle('lit', H.prod);
 }
@@ -664,8 +678,20 @@ function camOn() {
   if (H.stream || !$('#hover').classList.contains('on')) return;
   startCam().catch(e => setMsg('カメラを再開できない：' + e.message));
 }
+// ---------- AIに送った画像を小さく表示（何を送ったか・送れたか・判定中かが分かるように）
+const SNAP = {url: null, t: null, t0: 0};
+function showSnap(blob, label, run) {
+  if (SNAP.url) URL.revokeObjectURL(SNAP.url);
+  SNAP.url = URL.createObjectURL(blob); $('#hvSnap img').src = SNAP.url; $('#hvSnap').hidden = false; snapCap(label, run); placeSnap();
+}
+function snapCap(label, run, cls = '') {
+  clearInterval(SNAP.t); SNAP.t0 = Date.now(); const c = $('#hvSnap .cap'); $('#hvSnap').className = cls;
+  const f = () => { c.textContent = label + (run ? ` ${Math.round((Date.now() - SNAP.t0) / 1000)}秒` : ''); }; f(); if (run) SNAP.t = setInterval(f, 500);
+}
+function hideSnap() { clearInterval(SNAP.t); $('#hvSnap').hidden = true; if (SNAP.url) { URL.revokeObjectURL(SNAP.url); SNAP.url = null; } }
+
 function resetSession(reason) {
-  camOn();
+  camOn(); hideSnap();
   H.sid++; H.calls = 0; H.frames = []; H.shelfRes = null; H.adding = false; H.acc = null; H.jan = null; H.janPid = null; H.result = null; H.tag = H.prod = false; H.lastEvidence = 0; H.stableSince = 0; H.again = false;
   clearTimeout(H.autoT); H.autoT = null;
   $('#hvSheet').innerHTML = ''; chips();
@@ -783,6 +809,7 @@ async function ask(force) {
     if (sid !== H.sid || !H.frames.length) return;
     H.lastCall = Date.now(); H.calls = (H.calls || 0) + 1; setMsg('AIで確認中…');
     const fr = H.frames[H.frames.length - 1];
+    showSnap(fr.blob, `AIに送信・判定中（${Math.round(fr.blob.size / 1024)}KB）`, true);
     const j = expandHv(await gemini(HV_PROMPT, fr.blob, 'fast', {signal: H.ctrl.signal}));
     if (sid !== H.sid) return;
     if (j.is_receipt) { await receiptFromHover(true); return; }
@@ -793,11 +820,11 @@ async function ask(force) {
     H.tag = H.tag || !!j.has_price_tag; H.prod = H.prod || !!j.has_product; chips();
     if (!a.has_price_tag) {
       if (H.result && exOf(H.result.j) != null) return;                  // 価格が読めている結果は残す
-      if (!(a.has_product || a.candidates.length || H.jan)) { setMsg('棚札（値札）も映して止める' + secs()); return; }
-      resolveHv(a); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
+      if (!(a.has_product || a.candidates.length || H.jan)) { snapCap('この画像では読めず。撮り直して再度押す', false, 'ng'); setMsg('棚札（値札）も映して止める' + secs()); return; }
+      resolveHv(a); snapCap('判定済み（棚札なし）', false); setMsg('棚札が見つからない。価格を入力して記録するか、棚札を映す' + secs()); return;
     }
-    resolveHv(a);
-  } catch (e) { if (e.name !== 'AbortError' && sid === H.sid) setMsg('読み取りエラー：' + e.message); }
+    resolveHv(a); snapCap('判定済み：この画像で読んだ', false, 'ok');
+  } catch (e) { if (e.name !== 'AbortError' && sid === H.sid) { snapCap('送信・判定に失敗。再度押す', false, 'ng'); setMsg('読み取りエラー：' + e.message); } }
   finally { if (my === H.askId) { H.pending = false; if (H.again && sid === H.sid) ask(); } }   // 取り消された古い問い合わせは後始末しない
 }
 function resolveHv(j) {
@@ -926,11 +953,9 @@ async function addRead() {
 }
 
 // ---------- 棚まとめ比較（棚の段を写し、値札をまとめて読んで税抜単価の安い順に並べる）
-const SHELF_PROMPT = () => `画像はスーパーの陳列棚。写っている値札（棚札）をすべて読み、次のJSONだけを返す。
-{"items":[{"tag_name":棚札に印字された商品名そのまま,"name":商品名（銘柄・容量を含む）,"generic":一般的な品目名（例：パックごはん、牛乳、トイレットペーパー）,${ID_HINT},"pb":${PB_HINT},"total_qty":総内容量の数値（例：200g×6なら1200。増量分も含める）,"qty_unit":"g","ml","個","枚","m","食"など（トイレットペーパー・ラップ等はロール数でなく総長さm）,"price_ex":本体価格（税抜）またはnull,"price_in":税込価格またはnull,"tax_rate":8か10（両方の価格から分かれば。不明ならnull）,"price_type":"通常"または"特売","period":特売期間またはnull,"match_id":下の商品一覧（比較グループ）で同じ品目のID。容量・銘柄・PB違いでも同じ品目なら同じID。無ければnull}]}
-読めない値札は含めない。同じ値札を重複させない。値札の商品名と商品パッケージの内容量が食い違うときは値札を優先。
-商品一覧:
-${allProducts().map(p => `${p.id}:${p.n}`).join('\n')}`;
+const SHELF_PROMPT = `画像はスーパーの陳列棚。写っている値札（棚札）を左上から順にすべて読み、次のJSONだけを返す。キーは下の短縮名のまま。分からない値はnull。
+{"i":[{"t":棚札の商品名（印字のまま）,"g":一般的な品目名（例：パックごはん、カレールウ）,"mk":メーカー,"br":ブランド・シリーズ,"v":種類・味・辛さ,"f":"本体","つめかえ","個包装","その他"のいずれか,"pb":PB品（ストアブランド）ならtrue,"q":総内容量の数値（200g×6なら1200）,"u":"g","ml","個","枚","m","食"など（トイレットペーパー等は総長さm）,"px":本体価格（税抜）,"pi":税込価格,"pt":"通常"か"特売"}]}
+読めない値札は含めない。同じ値札を重複させない。`;
 function shelfTick(g, now) {
   if (H.pending || H.shelfRes) return;
   const d = diff(g, H.lastThumb); H.lastThumb = g;
@@ -942,24 +967,39 @@ function shelfTick(g, now) {
 }
 async function shelfRead() {
   if (H.pending || !H.stream) return; H.pending = true; const sid = H.sid;
+  H.ctrl = new AbortController(); const ctrl = H.ctrl, t0 = Date.now();
+  const timeout = setTimeout(() => ctrl.abort(), 45000);
+  let tick = null;
   try {
-    const v = $('#hvVideo'), vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, 2400 / Math.max(vw, vh)), c = document.createElement('canvas');
+    // 送信量を抑える：1,600ピクセル・画質0.8（文字が読める範囲）
+    const v = $('#hvVideo'), vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh)), c = document.createElement('canvas');
     c.width = Math.round(vw * k); c.height = Math.round(vh * k); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-    let blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .9)); c.width = c.height = 0;
-    navigator.vibrate?.(20); camOff(); setMsg('棚の値札をまとめて読み取り中…（10〜20秒）'); H.shelfBlob = blob;
-    const j = await gemini(SHELF_PROMPT(), blob, 'deep'); blob = null;
+    let blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .8)); c.width = c.height = 0;
+    navigator.vibrate?.(20); camOff(); H.shelfBlob = blob;
+    // 待っている間は、写した画像と経過秒数を出す（固まって見えないように）。取り消しもできる
+    const url = URL.createObjectURL(blob);
+    $('#hvSheet').innerHTML = `<img src="${url}" alt="読み取り中の棚" style="width:100%;max-height:30vh;object-fit:contain;border-radius:8px"><div class="row" style="margin-top:8px"><button id="shCancel">取り消して撮り直す</button></div>`;
+    $('#shCancel').onclick = () => { ctrl.abort(); resetSession('取り消した'); };
+    const show = () => setMsg(`棚の値札をまとめて読み取り中…${Math.round((Date.now() - t0) / 1000)}秒（${Math.round(blob.size / 1024)}KB）`);
+    show(); tick = setInterval(show, 1000);
+    const raw = await gemini(SHELF_PROMPT, blob, 'fast', {signal: ctrl.signal, salvage: true}); blob = null;
     if (sid !== H.sid) return;
-    H.shelfRes = buildShelf(j); renderShelf();
-    setMsg(`${H.shelfRes.rows.length}品を読み取り。記録する品にチェック` + secs());
+    const items = (raw.i || raw.items || []).map(expandHv);
+    H.shelfRes = buildShelf({items}); renderShelf();
+    setMsg(`${H.shelfRes.rows.length}品を読み取り${raw.partial ? '（応答が途中で切れたため、読めた分だけ）' : ''}。記録する品にチェック` + secs());
   } catch (e) {
     if (sid !== H.sid) return;
-    setMsg('読み取りエラー：' + e.message); $('#hvSheet').innerHTML = '<div class="row"><button id="hvReset">やり直す</button></div>'; $('#hvReset').onclick = () => resetSession('');
-  } finally { H.pending = false; }
+    const msg = e.name === 'AbortError' ? (Date.now() - t0 >= 44000 ? '45秒たっても応答がないので中止した。電波の良い場所で撮り直すか、棚を半分ずつ写す' : '取り消した') : '読み取りエラー：' + e.message;
+    setMsg(msg); $('#hvSheet').innerHTML = '<div class="row"><button id="hvReset">撮り直す</button></div>'; $('#hvReset').onclick = () => resetSession('');
+  } finally { clearTimeout(timeout); clearInterval(tick); H.pending = false; }
 }
 function buildShelf(j) {
   const pm = pmap(), al = D.alias[D.store] || {};
   const rows = (j.items || []).filter(i => i && (i.price_ex != null || i.price_in != null)).map(i => {
-    let pid = al[normTag(i.tag_name)]; pid = pid && pm[pid] ? mergedTo(pid) : pm[i.match_id] ? mergedTo(i.match_id) : '';
+    i.name = i.name || i.tag_name;
+    let pid = al[normTag(i.tag_name)];
+    if (pid && pm[pid]) pid = mergedTo(pid);
+    else { const c = localCands(i); pid = c[0] && c[0].score >= .85 && !(c[1] && c[1].score >= .75) ? c[0].id : ''; }   // 商品一覧はAIに送らず、アプリ側で照合
     const a = i.total_qty && i.qty_unit ? parseU(i.total_qty + String(i.qty_unit)) : null;
     return {...i, pid, ex: exOf(i, pid ? pm[pid].c : ''), d: a?.d || null, n: a?.n || null, on: !!pid};
   });
@@ -1025,7 +1065,7 @@ $('#hoverBtn').onclick = async () => {
 function closeHover() {
   clearInterval(H.timer); H.timer = null; clearTimeout(H.autoT);
   H.stream?.getTracks().forEach(t => t.stop()); H.stream = null; $('#hvVideo').srcObject = null;
-  H.ctrl?.abort(); H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on', 'confirm'); renderAll();
+  H.ctrl?.abort(); hideSnap(); H.frames = []; H.result = null; H.rcBusy = false; $('#hvAim').classList.remove('rc'); $('#hover').classList.remove('on', 'confirm'); renderAll();
 }
 $('#hvClose').onclick = closeHover;
 $('#hvShelfBtn').onclick = () => { H.shelf = !H.shelf; $('#hover').classList.toggle('shelf', H.shelf); $('#hvShelfBtn').setAttribute('aria-pressed', H.shelf); H.doneThumb = null; H.doneJan = null; resetSession(''); };
@@ -1066,7 +1106,7 @@ async function shootNow() {
   H.ctrl?.abort(); H.askId = (H.askId || 0) + 1;   // 判定中の古い問い合わせは通信ごと取り消す（同時に2本走らせない）
   H.sid++; H.pending = false; H.again = false; H.acc = null; H.result = null; H.doneThumb = null; H.doneJan = null; clearTimeout(H.autoT);
   H.frames = [{g, blob}]; H.calls = 0; H.lastCall = 0; H.lastThumb = g; H.stableSince = 0; H.sceneSince = Date.now(); H.lastEvidence = Date.now();
-  navigator.vibrate?.(30); renderHv(); setMsg('押した瞬間の画像でAI判定中…'); ask(true);
+  navigator.vibrate?.(30); renderHv(); showSnap(blob, 'この画像をAIに送信中…', true); setMsg('押した瞬間の画像でAI判定中…'); ask(true);
 }
 $('#hvShot').onclick = () => { if (BTN_MOVED) return; if (H.shelf) { shelfRead(); return; } shootNow(); };
 $('#hvAuto').onchange = e => { D.autoConfirm = e.target.checked; save(); $('#autoSet').checked = D.autoConfirm; };
@@ -1200,7 +1240,7 @@ function renderList() {
   const used = S.filter(s => Object.keys(L).some(k => k.endsWith('|' + s.id)));
   const ncol = used.length + 1 + (drag ? 1 : 0);
   const T = latestTier();
-  let h = `<thead><tr>${drag ? '<th></th>' : ''}<th>商品<div class="muted" style="font-weight:400">税抜・@単価</div></th>${used.map(s => `<th class="num">${esc(s.n)}</th>`).join('')}</tr></thead><tbody>`;
+  let h = `<thead><tr>${drag ? '<th class="hdh"></th>' : ''}<th class="pnh">商品<div class="muted" style="font-weight:400">税抜・@単価</div></th>${used.map(s => `<th class="num">${esc(s.n)}</th>`).join('')}</tr></thead><tbody>`;
   const cell = (r, min, lab) => {
     const tag = lab ? `<span class="muted" style="font-size:11px">${lab} </span>` : '';
     if (!r) return lab ? `<div class="muted" style="font-size:12px">${tag}—</div>` : '';
@@ -1221,10 +1261,10 @@ function renderList() {
   if (group) {
     for (const c of cats) {
       const ps = list.filter(p => p.c === c); if (!ps.length && !drag) continue;
-      h += `<tr class="cath" data-row="c" data-cat="${esc(c)}"><th colspan="${ncol}">${drag ? '<span class="hd" data-drag="c" aria-label="カテゴリの並べ替え">≡</span> ' : ''}${esc(c)} <span class="muted">${ps.length}品</span></th></tr>` + ps.map(row).join('');
+      h += `<tr class="cath" data-row="c" data-cat="${esc(c)}"><th colspan="${ncol}"><span class="cl">${drag ? '<span class="hd" data-drag="c" aria-label="カテゴリの並べ替え">≡</span> ' : ''}${esc(c)} <span class="muted">${ps.length}品</span></span></th></tr>` + ps.map(row).join('');
     }
   } else h += list.map(row).join('');
-  $('#grid').innerHTML = h + '</tbody>';
+  $('#grid').innerHTML = h + '</tbody>'; $('#grid').classList.toggle('drag', drag);
   $('#dragHelp').hidden = !drag;
 }
 $('#cat').addEventListener('change', renderList); $('#q2').addEventListener('input', renderList);
@@ -1244,6 +1284,8 @@ $('#grid').addEventListener('click', e => { const a = e.target.closest('[data-p]
   });
   $('#grid').addEventListener('pointermove', e => {
     if (!dg) return; e.preventDefault();
+    const gw = $('#gridWrap'), gr = gw.getBoundingClientRect();   // 一覧の枠の中もスクロールさせる
+    if (e.clientY < gr.top + 70) gw.scrollBy(0, -12); else if (e.clientY > gr.bottom - 40) gw.scrollBy(0, 12);
     if (e.clientY < 80) scrollBy(0, -12); else if (e.clientY > innerHeight - 110) scrollBy(0, 12);
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('#grid tr[data-row]');
     clearMarks(); dg.target = el && el !== dg.tr ? el : null; if (dg.target) dg.target.classList.add('drop');
